@@ -13,6 +13,8 @@ The Hub (`../moontower-hub`) is the read/write API; this worker is the
 bulk-feed. Both write the same Spaces format, so worker-ingested docs are
 fully visible to `get_document` / `list_documents` / search filters.
 
+Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
+
 ## Layout
 
 | File | Purpose |
