@@ -1,0 +1,15 @@
+# One worker run covers ALL tenants (worker.py iterates tenants.json).
+#   systemctl enable --now moontower-ingest.timer
+[Unit]
+Description=Moontower ingestion worker (extract + blurbs + Spaces upload)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/moontower-ingest
+EnvironmentFile=/opt/moontower-ingest/.env
+ExecStart=/opt/moontower-ingest/.venv/bin/python worker.py run
+# Blurb calls can take a while on a big first corpus; don't let systemd kill it.
+TimeoutStartSec=4h
+Nice=10

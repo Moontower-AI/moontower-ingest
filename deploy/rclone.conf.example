@@ -1,0 +1,29 @@
+# /root/.config/rclone/rclone.conf  (or $HOME of the service user)
+#
+# One remote per Google Workspace account, NAMED EXACTLY LIKE THE TENANT
+# SLUG — the systemd template unit syncs remote "%i:" to inbox/%i, so the
+# names must match tenants.json slugs.
+#
+# scope = drive.readonly  →  Drive is a SOURCE, never writable (arch §2.3).
+#
+# The token = {...} lines are filled in by the interactive authorization
+# step (see DEPLOY.md §3 — headless droplet flow via `rclone authorize`).
+
+[ascndx-ai]
+type = drive
+scope = drive.readonly
+# Optional: sync only one folder instead of the whole Drive:
+# root_folder_id = <folder id from the Drive URL>
+token = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}
+
+[moontower-analytics]
+type = drive
+scope = drive.readonly
+# root_folder_id = ...
+token = {"access_token":"..."}
+
+[stapler-ai]
+type = drive
+scope = drive.readonly
+# root_folder_id = ...
+token = {"access_token":"..."}

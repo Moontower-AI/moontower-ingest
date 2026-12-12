@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Drive sync for tenant %i
+
+[Timer]
+# :00 and :30 past each hour; ingest timer fires at :10/:40 so it always
+# runs just after a fresh sync.
+OnCalendar=*:0/30
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

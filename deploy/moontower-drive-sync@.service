@@ -1,0 +1,20 @@
+# Template unit: syncs Google Drive remote "<slug>:" -> inbox/<slug>
+# Instance name (%i) = tenant slug = rclone remote name.
+#   systemctl enable --now moontower-drive-sync@ascndx-ai.timer
+[Unit]
+Description=Drive -> inbox rclone sync for tenant %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# --drive-export-formats docx: Google Docs arrive as .docx (extractor-supported).
+# Sheets/Slides would arrive as xlsx/pptx which v1 skips — excluded to save disk.
+ExecStart=/usr/bin/rclone sync %i: /var/lib/moontower-ingest/inbox/%i \
+    --drive-export-formats docx \
+    --exclude "*.{xlsx,pptx,mp4,mov,avi,mkv,zip}" \
+    --max-size 50M \
+    --fast-list \
+    --transfers 4 \
+    --log-level INFO
+Nice=10
