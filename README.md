@@ -4,7 +4,7 @@ Build-order step 4 (arch doc §2.3): fills the knowledge hub automatically.
 
 ```
 Google Drive ──rclone (read-only, systemd timer)──▶ inbox/<tenant>/ ─┐
-S3 bucket ──list, then download only new/changed objects (read-only)─┤
+Spaces/S3 ──list, then download only new/changed objects (read-only)─┤
     ──Pixeltable──▶ extracted text ──blurbs (Haiku via Gradient)──▶
     enriched markdown ──▶ Spaces prefix ──▶ KB auto/triggered index
     ──▶ searchable through the Hub's search_documents

@@ -6,6 +6,7 @@ import pytest
 import worker
 from conftest import OUT, SRC
 from ingest.config import ConfigError, Tenant, load_s3_sources
+from ingest.sources import S3Source
 from ingest.uploader import SpacesUploader
 
 TEXT = "a document with enough text to be extracted"
@@ -30,6 +31,14 @@ def test_prefix_is_normalised(tmp_path, monkeypatch):
     assert (cfg.prefix, cfg.id) == ("shared/", "s3:m")
 
 
+def test_spaces_endpoint_comes_from_region(tmp_path, monkeypatch):
+    write(tmp_path, monkeypatch, {"acme": [
+        {"name": "m", "type": "spaces", "bucket": "b", "region": "sfo3"}]})
+    cfg = load_s3_sources(TENANTS)["acme"][0]
+    client = S3Source(TENANTS["acme"], cfg).s3
+    assert client.meta.endpoint_url == "https://sfo3.digitaloceanspaces.com"
+
+
 OK = {"name": "m", "type": "s3", "bucket": "b"}
 
 
@@ -43,6 +52,8 @@ OK = {"name": "m", "type": "s3", "bucket": "b"}
     {"acme": [{**OK, "types": ["movies"]}]},
     {"acme": [{**OK, "max_file_mb": 0}]},
     {"acme": [{"name": "m", "type": "s3"}]},
+    {"acme": [{**OK, "type": "spaces"}]},
+    {"acme": [{**OK, "type": "spaces", "region": "nyc3", "endpoint_url": "https://x"}]},
 ])
 def test_bad_config_is_rejected(tmp_path, monkeypatch, bad):
     monkeypatch.setenv("SPACES_BUCKET", OUT)

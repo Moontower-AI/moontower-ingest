@@ -7,7 +7,8 @@ Hub format:  { "<keycloak-client-id>": {"slug": ..., "spaces_prefix": ..., "kb_i
 The worker indexes tenants by slug (the client_id is irrelevant here).
 
 S3 sources live in a separate, worker-only file (SOURCES_FILE), keyed by slug.
-It holds AWS profile NAMES; the secrets stay in the AWS credentials file.
+It holds credential profile NAMES; the keys stay in the file that
+AWS_SHARED_CREDENTIALS_FILE points at (boto3 uses it for Spaces too).
 """
 
 from __future__ import annotations
@@ -128,8 +129,8 @@ def load_s3_sources(tenants: dict[str, Tenant]) -> dict[str, list[S3SourceConfig
 def _parse_s3(entry, where: str) -> S3SourceConfig:
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: expected an object")
-    if entry.get("type") != "s3":
-        raise ConfigError(f"{where}: type must be 's3'")
+    if entry.get("type") not in ("spaces", "s3"):
+        raise ConfigError(f"{where}: type must be 'spaces' or 's3'")
     # A typo such as "excludes" would otherwise silently ingest too much.
     if unknown := set(entry) - _S3_KEYS:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
@@ -139,6 +140,14 @@ def _parse_s3(entry, where: str) -> S3SourceConfig:
     if entry["bucket"] == os.environ.get("SPACES_BUCKET"):
         raise ConfigError(f"{where}: bucket is SPACES_BUCKET, the worker would "
                           "ingest its own output")
+    region, endpoint_url = entry.get("region"), entry.get("endpoint_url")
+    if entry["type"] == "spaces":
+        # Derived, so a forgotten endpoint cannot send Spaces keys to AWS.
+        if not isinstance(region, str) or not region:
+            raise ConfigError(f"{where}: 'region' is required for spaces (e.g. nyc3)")
+        if endpoint_url:
+            raise ConfigError(f"{where}: endpoint_url is set automatically for spaces")
+        endpoint_url = f"https://{region}.digitaloceanspaces.com"
     for key in ("types", "include", "exclude"):
         value = entry.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
@@ -156,9 +165,9 @@ def _parse_s3(entry, where: str) -> S3SourceConfig:
         name=entry["name"],
         bucket=entry["bucket"],
         prefix=f"{prefix}/" if prefix else "",
-        region=entry.get("region"),
+        region=region,
         profile=entry.get("profile"),
-        endpoint_url=entry.get("endpoint_url"),
+        endpoint_url=endpoint_url,
         types=types,
         include=tuple(entry.get("include", [])),
         exclude=tuple(entry.get("exclude", [])),

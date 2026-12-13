@@ -3,7 +3,7 @@
 Target layout (mirrors the Hub at `/opt/moontower-hub`):
 
 ```
-/opt/moontower-ingest/            code + .venv + .env (+ sources.json, aws-credentials)
+/opt/moontower-ingest/            code + .venv + .env (+ sources.json, source-credentials)
 /var/lib/moontower-ingest/
     inbox/<tenant-slug>/          rclone sync target, one dir per tenant
     work/                         temp S3 downloads, emptied after every batch
@@ -68,38 +68,34 @@ done
 systemctl enable --now moontower-ingest.timer
 ```
 
-## 5. S3 sources (optional)
+## 5. Bucket sources: DigitalOcean Spaces or S3 (optional)
 
-In the AWS account that owns the bucket, create an IAM user (or a role to
-assume) with read-only access to just the prefix:
+In the DO console, create a **Limited Access** Spaces key with **Read** on just
+the tenant's source bucket. Do not reuse the Hub's key: the worker never needs
+to write to a source. Notes:
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {"Effect": "Allow", "Action": "s3:ListBucket",
-     "Resource": "arn:aws:s3:::BUCKET",
-     "Condition": {"StringLike": {"s3:prefix": ["PREFIX/*"]}}},
-    {"Effect": "Allow", "Action": "s3:GetObject",
-     "Resource": "arn:aws:s3:::BUCKET/PREFIX/*"}
-  ]
-}
-```
+- The permission covers the whole bucket; `prefix` and `include` narrow what is
+  ingested, not what the key can read.
+- DO does not allow limited keys on a bucket that has a bucket policy.
+- The source bucket must differ from `SPACES_BUCKET`, or the worker would ingest
+  its own output. `sources.json` is rejected otherwise.
 
-Drop the `Condition` and the prefix to read the whole bucket. If objects are
-encrypted with a customer-managed KMS key, also allow `kms:Decrypt` on it.
+For AWS S3 instead, use `"type": "s3"` and an IAM user with `s3:ListBucket` on
+the bucket and `s3:GetObject` on its objects (plus `kms:Decrypt` for
+customer-managed KMS keys).
 
 On the droplet, put the keys in a credentials file, one profile per tenant,
 and describe the source in `sources.json` (keyed by tenant slug):
 
 ```bash
 cd /opt/moontower-ingest
-cat > aws-credentials <<'EOF'
-[ascndx-ai-s3]
+cat > source-credentials <<'EOF'
+[ascndx-ai-source]
+# boto3 uses the aws_* names for Spaces keys too
 aws_access_key_id = ...
 aws_secret_access_key = ...
 EOF
-chmod 600 aws-credentials
+chmod 600 source-credentials
 cp sources.example.json sources.json      # edit bucket, prefix, region, profile
 mkdir -p /var/lib/moontower-ingest/work
 ```

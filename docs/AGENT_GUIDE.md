@@ -104,7 +104,7 @@ Both services read the same `tenants.json` (the Hub's file; the worker points at
 - The Hub loads the file once and caches it, so restart `moontower-hub` after editing it.
   The worker rereads it every run.
 
-### S3 sources (`sources.json`)
+### Bucket sources: DO Spaces or S3 (`sources.json`)
 
 Optional, worker-only, keyed by tenant slug. A tenant can have several. See
 `sources.example.json` and `deploy/DEPLOY.md` section 5.
@@ -112,10 +112,12 @@ Optional, worker-only, keyed by tenant slug. A tenant can have several. See
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | stable id; the source is tracked as `s3:<name>`. Renaming it creates a new source |
-| `type` | yes | `s3` |
+| `type` | yes | `spaces` (endpoint derived from `region`) or `s3` |
 | `bucket` | yes | must not be `SPACES_BUCKET` |
 | `prefix` | no | only objects below it; paths are tracked relative to it, so changing it re-ingests everything |
-| `region`, `profile`, `endpoint_url` | no | AWS region, profile name in the AWS credentials file, and endpoint for S3-compatible stores |
+| `region` | for `spaces` | e.g. `nyc3` |
+| `profile` | no | profile name in the credentials file |
+| `endpoint_url` | no | `s3` only, for other S3-compatible stores |
 | `types` | no | type groups to ingest, default `["documents"]`. `structured` adds `.csv .tsv .json .jsonl .ndjson .parquet .log` |
 | `include`, `exclude` | no | glob lists on the relative path (`*` also crosses `/`); exclude wins |
 | `max_file_mb` | no | overrides `MAX_FILE_BYTES` for this source |

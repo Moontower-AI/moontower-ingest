@@ -2,11 +2,11 @@
   "ascndx-ai": [
     {
       "name": "main",
-      "type": "s3",
+      "type": "spaces",
       "bucket": "example-client-docs",
       "prefix": "shared/",
-      "region": "us-east-1",
-      "profile": "ascndx-ai-s3",
+      "region": "nyc3",
+      "profile": "ascndx-ai-source",
       "types": ["documents"],
       "exclude": ["logs/**", "tmp/**"]
     }
