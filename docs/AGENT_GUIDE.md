@@ -51,11 +51,11 @@ flowchart LR
 | Component | Role | Where |
 |---|---|---|
 | Python 3 + venv | runtime | `requirements.txt` |
-| rclone | Drive → local inbox, read-only, Google Docs exported as `.docx` | `deploy/moontower-drive-sync@.service` |
+| rclone | Drive → local inbox, read-only, Google Docs exported as `.docx`, Sheets as `.xlsx` | `deploy/moontower-drive-sync@.service` |
 | systemd timers | sync at :00/:30 per tenant, worker at :10/:40 for all tenants | `deploy/*.timer` |
 | Pixeltable (`>=0.6`) | incremental engine: one row per file, extraction and enrichment as computed columns, results persisted under `PIXELTABLE_HOME` | `ingest/pipeline.py` |
 | `pgvector<0.5` | pin only; 0.5.0 breaks the Pixeltable import | `requirements.txt` |
-| pypdf, python-docx, stdlib `html.parser` | text extraction for PDF, DOCX, HTML; MD/TXT read as-is | `ingest/extract.py` |
+| pypdf, python-docx, openpyxl, stdlib `html.parser` | text extraction for PDF, DOCX, XLSX, HTML; MD/TXT read as-is | `ingest/extract.py` |
 | `anthropic` SDK | contextual blurbs from Claude Haiku 4.5, with prompt caching. Same SDK for both providers, only base URL and key differ | `ingest/blurbs.py` |
 | DO Gradient Serverless Inference | default blurb provider (`https://inference.do-ai.run`), bills to the DO account | `BLURB_PROVIDER=gradient` |
 | Anthropic API | alternative blurb provider | `BLURB_PROVIDER=anthropic` |
@@ -311,7 +311,7 @@ mapper on the `kb:read` client scope (Client scopes → `kb:read` → Mappers �
 ### 5.1 Worker run, per tenant (`worker.py: run_tenant`)
 
 1. **Scan** (`scan_inbox`): walk the inbox, keep files with a supported suffix (`.pdf .docx
-   .md .markdown .txt .text .html .htm`), skip dotfiles and files over `MAX_FILE_BYTES`.
+   .xlsx .md .markdown .txt .text .html .htm`), skip dotfiles and files over `MAX_FILE_BYTES`.
    Result: `rel_path → mtime`.
 2. **Deletions:** any tracked row whose file is gone gets its Spaces object tombstoned and
    its row deleted.
@@ -331,7 +331,7 @@ A tenant that raises is logged and the loop moves on to the next tenant.
 | Module | What it does | When it fails |
 |---|---|---|
 | `ingest/config.py` | loads tenants by slug, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
-| `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
+| `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), XLSX via openpyxl (one `## <sheet>` heading per visible worksheet, rows as `a \| b \| c`, cached formula values, 2000 rows per sheet max), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
 | `ingest/sections.py` | heading or size based split, described in section 3 | pure function |
 | `ingest/blurbs.py` | one `messages.create` per section: system prompt, plus the first 30,000 characters of the document as a cached block, plus the section (first 8,000 characters) as the user message; `max_tokens=150`, 3 SDK retries | that section is stored without a blurb; the document still uploads |
 | `ingest/pipeline.py` | creates the Pixeltable dir, table and the two computed columns, all idempotent | |
@@ -483,8 +483,10 @@ journalctl -u moontower-hub -f
 systemctl list-timers 'moontower-*'
 ```
 
-**Not supported in v1.** Scanned or image-only PDFs (no OCR), `xlsx`/`pptx`, audio and video,
-files over 50 MB. Google Sheets and Slides are excluded at the rclone step.
+**Not supported.** Scanned or image-only PDFs (no OCR), `pptx`, audio and video, files over
+50 MB. Google Slides are excluded at the rclone step. Spreadsheets extract as text only:
+hidden sheets are dropped, each visible sheet is capped at 2000 rows, and formula cells
+read as whatever value was cached at save time (blank if the writer cached none).
 
 **Unverified against live DO APIs** (the code marks these itself):
 

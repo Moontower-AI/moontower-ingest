@@ -5,6 +5,12 @@ PDF   -> pypdf (no OCR yet: a scanned/image-only PDF extracts to almost
          nothing and is skipped with a warning; OCR is a "Later pass")
 DOCX  -> python-docx (paragraphs + tables). Google Docs arrive as .docx
          because rclone exports them that way by default.
+XLSX  -> openpyxl, one '## <sheet>' heading per worksheet and 'a | b | c'
+         rows (same shape as DOCX tables). Google Sheets arrive as .xlsx
+         via --drive-export-formats. Formula cells use the value Excel
+         cached at save time; a file written without cached values reads
+         as blank there. Hidden sheets and anything past MAX_SHEET_ROWS
+         are dropped with a warning.
 MD/TXT-> read as-is
 HTML  -> stdlib parser, tags stripped
 
@@ -13,12 +19,18 @@ Returns None for unsupported/empty/failed files; the pipeline logs and skips.
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 
 log = logging.getLogger("ingest.extract")
+
+# A 50 MB spreadsheet can hold millions of cells; past a few thousand rows
+# the text is no longer something a blurb (or a KB chunk) can situate, so
+# truncate loudly rather than feed the whole thing downstream.
+MAX_SHEET_ROWS = 2000
 
 
 def extract_text(path: str) -> str | None:
@@ -29,6 +41,8 @@ def extract_text(path: str) -> str | None:
             text = _pdf(p)
         elif suffix == ".docx":
             text = _docx(p)
+        elif suffix == ".xlsx":
+            text = _xlsx(p)
         elif suffix in (".md", ".markdown", ".txt", ".text"):
             text = p.read_text(errors="replace")
         elif suffix in (".html", ".htm"):
@@ -75,6 +89,65 @@ def _docx(p: Path) -> str:
             if any(cells):
                 parts.append(" | ".join(cells))
     return "\n\n".join(parts)
+
+
+def _xlsx(p: Path) -> str:
+    import openpyxl
+
+    # read_only keeps a big workbook off the heap; data_only swaps formulas
+    # for their cached results.  max_row/max_column are unreliable in
+    # read_only mode, so iterate instead of indexing.
+    wb = openpyxl.load_workbook(str(p), read_only=True, data_only=True)
+    try:
+        parts: list[str] = []
+        for ws in wb.worksheets:
+            if ws.sheet_state != "visible":
+                log.info("skipping %s sheet %r in %s", ws.sheet_state, ws.title, p.name)
+                continue
+            rows: list[str] = []
+            truncated = False
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= MAX_SHEET_ROWS:
+                    truncated = True
+                    break
+                line = _row_to_line(row)
+                if line:
+                    rows.append(line)
+            if not rows:
+                continue
+            if truncated:
+                log.warning("sheet %r in %s over %d rows — truncated",
+                            ws.title, p.name, MAX_SHEET_ROWS)
+                rows.append(f"[truncated at {MAX_SHEET_ROWS} rows]")
+            # Heading per sheet: gives the sectionizer a real cut point.
+            parts.append("## " + (ws.title or "Sheet"))
+            parts.extend(rows)
+        return "\n\n".join(parts)
+    finally:
+        wb.close()   # read_only mode holds the file open until closed
+
+
+def _row_to_line(row: tuple) -> str:
+    """('Acme', None, 1200.0) -> 'Acme |  | 1200'.  Empty row -> ''."""
+    cells = [_cell(v) for v in row]
+    while cells and not cells[-1]:   # drop trailing empties from ragged rows
+        cells.pop()
+    if not any(cells):
+        return ""
+    return " | ".join(cells)
+
+
+def _cell(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))        # 1200.0 -> '1200'
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat(sep=" ") if isinstance(value, datetime.datetime) \
+            else value.isoformat()
+    return str(value).strip()
 
 
 class _HTMLText(HTMLParser):

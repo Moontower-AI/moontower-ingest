@@ -8,11 +8,12 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-# --drive-export-formats docx: Google Docs arrive as .docx (extractor-supported).
-# Sheets/Slides would arrive as xlsx/pptx which v1 skips — excluded to save disk.
+# --drive-export-formats docx,xlsx: Google Docs arrive as .docx and Sheets as
+# .xlsx (both extractor-supported).  Slides would arrive as pptx, which the
+# extractor still skips — excluded here to save disk.
 ExecStart=/usr/bin/rclone sync %i: /var/lib/moontower-ingest/inbox/%i \
-    --drive-export-formats docx \
-    --exclude "*.{xlsx,pptx,mp4,mov,avi,mkv,zip}" \
+    --drive-export-formats docx,xlsx \
+    --exclude "*.{pptx,mp4,mov,avi,mkv,zip}" \
     --max-size 50M \
     --fast-list \
     --transfers 4 \

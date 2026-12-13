@@ -42,9 +42,11 @@ def load_tenants() -> dict[str, Tenant]:
     return out
 
 
-# File types the v1 extractor understands.  Video/audio (Whisper) is the
+# File types the extractor understands.  Video/audio (Whisper) is the
 # planned next pass — see README "Later passes".
-SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".markdown", ".txt", ".text", ".html", ".htm"}
+SUPPORTED_SUFFIXES = {
+    ".pdf", ".docx", ".xlsx", ".md", ".markdown", ".txt", ".text", ".html", ".htm",
+}
 
 # Skip anything bigger than this (bytes) — protects the droplet from a
 # stray 2 GB video that rclone pulled down before Whisper support lands.

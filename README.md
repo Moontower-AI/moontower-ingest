@@ -71,7 +71,8 @@ python worker.py run --tenant ascndx-ai --dry-run
   excludes in the rclone unit. Needs GPU droplet or hosted Whisper API.
 - **OCR for scanned PDFs:** pypdf returns ~nothing for image-only PDFs;
   worker skips them with a warning. Add tesseract/textract stage.
-- **xlsx/pptx:** excluded in rclone sync for now; add extractors + drop
-  excludes when needed.
+- **pptx:** excluded in rclone sync for now; add an extractor + drop the
+  exclude when needed. (`xlsx`/Google Sheets landed — openpyxl in
+  `extract.py`, capped at 2000 rows per sheet.)
 - **Manifest index object** instead of per-object HEAD when corpora grow
   (same note as the Hub README).
