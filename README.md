@@ -22,6 +22,7 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 | `worker.py` | CLI: `run [--tenant SLUG] [--dry-run]`, `status` |
 | `ingest/config.py` | tenants (reuses the Hub's tenants.json), limits |
 | `ingest/extract.py` | PDF/DOCX/MD/TXT/HTML → text ("multimodal extraction", v1 = text) |
+| `ingest/mbox.py` | Gmail Takeout `.mbox` → one markdown doc per thread (streamed; labels → tags) |
 | `ingest/sections.py` | heading/size-based sectionizer |
 | `ingest/blurbs.py` | contextual blurbs; BLURB_PROVIDER=gradient\|anthropic; prompt caching |
 | `ingest/pipeline.py` | Pixeltable table + computed columns (incremental state) |
@@ -51,6 +52,17 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 - **Failure posture:** blurb API errors degrade to plain-text upload;
   KB-trigger errors degrade to the daily auto-index; a broken file skips
   with a log line, never blocks the batch.
+
+## Gmail backups (.mbox)
+
+Drop a Google Takeout mail export (`Takeout/Mail/*.mbox`, unzipped) into a
+tenant inbox. The worker streams it once and turns every Gmail conversation
+into its own document (subject as title, `gmail`/`email` + Gmail labels as
+tags, doc-type `email-thread`); Spam and Trash are dropped. Re-dropping a
+newer export only re-enriches the threads that changed, and threads that
+disappear get tombstoned. Rendered threads live in `MBOX_CACHE_ROOT`.
+
+Tests: `pip install pytest && python -m pytest tests`.
 
 ## Local smoke test
 

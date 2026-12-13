@@ -49,3 +49,7 @@ SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".markdown", ".txt", ".text", ".ht
 # Skip anything bigger than this (bytes) — protects the droplet from a
 # stray 2 GB video that rclone pulled down before Whisper support lands.
 MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", 50 * 1024 * 1024))
+
+# .mbox (Gmail Takeout) is streamed and exploded into per-thread docs, so it
+# gets its own, much larger cap. See ingest/mbox.py for the other MBOX_* knobs.
+MAX_MBOX_BYTES = int(os.environ.get("MAX_MBOX_BYTES", 20 * 1024 * 1024 * 1024))

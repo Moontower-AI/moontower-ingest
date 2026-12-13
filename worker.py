@@ -23,9 +23,12 @@ import argparse
 import logging
 import sys
 import time
+from dataclasses import dataclass, field
 
-from ingest.config import MAX_FILE_BYTES, SUPPORTED_SUFFIXES, Tenant, load_tenants
+from ingest.config import (MAX_FILE_BYTES, MAX_MBOX_BYTES, SUPPORTED_SUFFIXES, Tenant,
+                           load_tenants)
 from ingest.extract import title_from_path
+from ingest import mbox
 from ingest.kb_index import trigger_indexing
 from ingest.uploader import SpacesUploader
 
@@ -36,22 +39,63 @@ logging.basicConfig(
 log = logging.getLogger("ingest.worker")
 
 
-def scan_inbox(tenant: Tenant) -> dict[str, float]:
-    """rel_path -> mtime for every supported file in the tenant inbox."""
+@dataclass(frozen=True)
+class SourceFile:
+    abs_path: str
+    mtime: float
+    title: str
+    tags: list[str] = field(default_factory=list)
+    doc_type: str = "document"
+
+
+def scan_inbox(tenant: Tenant) -> dict[str, SourceFile]:
+    """rel_path -> SourceFile for every supported file in the tenant inbox.
+
+    An .mbox (Gmail Takeout backup) is exploded into one document per
+    thread; each gets a virtual rel_path "<mbox rel path>/<thread>.md"
+    pointing at the rendered file in MBOX_CACHE_ROOT."""
     if not tenant.inbox.is_dir():
         log.info("[%s] no inbox at %s (rclone not synced yet?)", tenant.slug, tenant.inbox)
         return {}
-    found: dict[str, float] = {}
+    found: dict[str, SourceFile] = {}
     for p in tenant.inbox.rglob("*"):
         if not p.is_file() or p.name.startswith("."):
             continue
-        if p.suffix.lower() not in SUPPORTED_SUFFIXES:
+        suffix = p.suffix.lower()
+        rel = str(p.relative_to(tenant.inbox))
+        if suffix in mbox.MBOX_SUFFIXES:
+            found.update(_scan_mbox(tenant, p, rel))
+            continue
+        if suffix not in SUPPORTED_SUFFIXES:
             continue
         if p.stat().st_size > MAX_FILE_BYTES:
             log.warning("[%s] over size cap, skipping: %s", tenant.slug, p.name)
             continue
-        found[str(p.relative_to(tenant.inbox))] = p.stat().st_mtime
+        found[rel] = SourceFile(str(p), p.stat().st_mtime, title_from_path(rel),
+                                _tags_for(rel))
     return found
+
+
+def _scan_mbox(tenant: Tenant, p, rel: str) -> dict[str, SourceFile]:
+    if p.stat().st_size > MAX_MBOX_BYTES:
+        log.warning("[%s] mbox over MAX_MBOX_BYTES, skipping: %s", tenant.slug, p.name)
+        return {}
+    out_dir = mbox.cache_root() / tenant.slug / rel
+    try:
+        threads = mbox.explode_mbox(p, out_dir)
+    except Exception:
+        # A broken mailbox logs and never blocks the batch. Fall back to the
+        # last good explode so its threads don't look deleted (tombstoned).
+        log.exception("[%s] mbox extraction failed, keeping last good state: %s",
+                      tenant.slug, rel)
+        threads = mbox.cached_threads(out_dir)
+    return {
+        f"{rel}/{t.path.name}": SourceFile(
+            str(t.path), t.path.stat().st_mtime, t.title,
+            mbox.tags_for_thread(t.labels), doc_type="email-thread",
+        )
+        for t in threads
+    }
 
 
 def run_tenant(table, uploader: SpacesUploader, tenant: Tenant) -> dict:
@@ -77,9 +121,9 @@ def run_tenant(table, uploader: SpacesUploader, tenant: Tenant) -> dict:
     # -- new / changed files ------------------------------------------------
     to_insert = []
     old_keys: dict[str, str] = {}   # rel_path -> previously uploaded key
-    for rel_path, mtime in sorted(on_disk.items()):
+    for rel_path, src in sorted(on_disk.items()):
         row = known.get(rel_path)
-        if row is not None and abs(row["mtime"] - mtime) < 1e-6:
+        if row is not None and abs(row["mtime"] - src.mtime) < 1e-6:
             continue  # unchanged — Pixeltable already holds the result
         if row is not None:
             if row["uploaded_key"]:
@@ -93,9 +137,9 @@ def run_tenant(table, uploader: SpacesUploader, tenant: Tenant) -> dict:
         to_insert.append({
             "tenant": tenant.slug,
             "rel_path": rel_path,
-            "abs_path": str(tenant.inbox / rel_path),
-            "mtime": mtime,
-            "title": title_from_path(rel_path),
+            "abs_path": src.abs_path,
+            "mtime": src.mtime,
+            "title": src.title,
             "uploaded_key": None,
         })
 
@@ -114,13 +158,14 @@ def run_tenant(table, uploader: SpacesUploader, tenant: Tenant) -> dict:
         if r["enriched"] is None:
             stats["skipped"] += 1   # unsupported/empty/failed extraction
             continue
-        tags = _tags_for(r["rel_path"])
+        src = on_disk.get(r["rel_path"])
         key = uploader.upload(
             tenant,
             title=r["title"],
             body=r["enriched"],
             rel_path=r["rel_path"],
-            tags=tags,
+            tags=src.tags if src else _tags_for(r["rel_path"]),
+            doc_type=src.doc_type if src else "document",
         )
         # Changed content -> new hash-based key; tombstone the superseded
         # object or stale duplicates accumulate in search. (Same-key case
