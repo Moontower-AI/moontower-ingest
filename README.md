@@ -116,13 +116,33 @@ pip install -r requirements-dev.txt
 pytest tests        # real Pixeltable in a temp dir, mocked S3, no model calls
 ```
 
+## OCR for scanned PDFs
+
+Off by default. With `OCR_PROVIDER=anthropic` (uses `ANTHROPIC_API_KEY`),
+PDF pages that have no text layer but do have an image are cut out one by one
+and transcribed by `OCR_MODEL` (default `claude-haiku-5-5`, well under a tenth
+of a cent per page). Pages with real text are never sent. No system packages
+needed, so it installs on a no-sudo box. See `ingest/ocr.py` for the knobs
+(`OCR_MAX_PAGES`, `OCR_CONCURRENCY`, `OCR_PAGE_MIN_CHARS`).
+
+Pixeltable caches extraction, so turning OCR on does not touch files that were
+already skipped. Re-run just those with:
+
+```bash
+python worker.py run --tenant SLUG --retry-skipped
+python worker.py oneoff --drive-folder ID --dest s3://... --retry-skipped
+```
+
+`--retry-skipped` re-fetches every tracked file that produced no text (whatever
+the reason), re-extracts it in place and uploads the ones that now have text.
+Other files are not recomputed. Image files (`.png`, `.jpg`, `.tiff`) are still
+not ingested.
+
 ## Later passes (deliberately not in v1)
 
 - **Video/audio (Battle Cam etc.):** add Whisper transcription inside
   `extract_text()` (not a new computed column, see `pipeline.py`), widen the types, drop the mp4/mov
   excludes in the rclone unit. Needs GPU droplet or hosted Whisper API.
-- **OCR for scanned PDFs:** pypdf returns ~nothing for image-only PDFs;
-  worker skips them with a warning. Add tesseract/textract stage.
 - **pptx:** excluded in rclone sync for now; add an extractor + drop the
   exclude when needed. (`xlsx`/Google Sheets landed — openpyxl in
   `extract.py`, capped at 2000 rows per sheet.)

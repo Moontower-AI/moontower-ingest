@@ -1,6 +1,6 @@
 pixeltable>=0.6
 pgvector<0.5          # 0.5.0 drops HalfVector; breaks pixeltable import
-anthropic>=0.40
+anthropic>=2.20   # OCR sends output_config (effort)
 boto3>=1.34
 httpx>=0.27
 pypdf>=5.0

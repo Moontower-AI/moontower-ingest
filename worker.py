@@ -16,6 +16,7 @@ Moontower ingestion worker — arch doc §2.3, build-order step 4.
 Usage:
     python worker.py plan [--tenant SLUG]
     python worker.py run [--tenant SLUG] [--dry-run] [--allow-mass-delete]
+                         [--retry-skipped]
     python worker.py status
     python worker.py oneoff --drive-folder ID --dest s3://bucket[/path] [...]
     python worker.py oneoff-status ID
@@ -165,13 +166,16 @@ def _batches(rel_paths: list[str], files: dict[str, FileState]) -> Iterator[list
 
 def run_source(table, uploader: SpacesUploader, tenant: Tenant, source, *,
                deadline: float | None = None, allow_mass_delete: bool = False,
-               keep_missing: bool = False, progress=None) -> dict:
+               keep_missing: bool = False, retry_skipped: bool = False,
+               progress=None) -> dict:
     """keep_missing: never remove docs whose source file is gone (one-off
-    --on-delete keep). progress: an ingest.progress.Progress; files are then
+    --on-delete keep). retry_skipped: re-extract files that are tracked but
+    produced no text (scans from before OCR, failed extractions), without
+    touching anything else. progress: an ingest.progress.Progress; files are then
     inserted one at a time so it can report per file (each row computes
     alone either way, so this costs no extra model calls)."""
     return _SourceRun(table, uploader, tenant, source, progress).run(
-        deadline, allow_mass_delete, keep_missing)
+        deadline, allow_mass_delete, keep_missing, retry_skipped)
 
 
 class _SourceRun:
@@ -185,10 +189,10 @@ class _SourceRun:
         self.handled: set[str] = set()      # uploaded (or dry-run logged) this run
         self.stats = {"new": 0, "changed": 0, "uploaded": 0, "tombstoned": 0,
                       "skipped": 0, "fetch_failed": 0, "deferred": 0,
-                      "unchanged": 0}
+                      "unchanged": 0, "retried": 0, "recovered": 0}
 
     def run(self, deadline: float | None, allow_mass_delete: bool,
-            keep_missing: bool = False) -> dict:
+            keep_missing: bool = False, retry_skipped: bool = False) -> dict:
         listing = self.source.scan()    # raises on failure: nothing is deleted
         known = _known_rows(self.table, self.tenant, self.source.id)
         new, changed, gone = _diff(listing, known)
@@ -239,6 +243,11 @@ class _SourceRun:
             done += len(batch)
         if self.progress is not None and todo:
             self.progress.ingest_done()
+
+        if retry_skipped and not self.dry_run:
+            self._retry_skipped(listing.files, set(todo), deadline)
+        elif retry_skipped:
+            log.info("[%s] --retry-skipped is ignored in a dry run", self.label)
 
         # Unsupported/empty/failed extraction: tracked, but nothing to upload.
         self.stats["skipped"] = len(self.table.where(
@@ -369,6 +378,58 @@ class _SourceRun:
                 self._delete_version(rel_path, version)
             self.stats["changed" if rel_path in changed else "new"] += 1
 
+    def _retry_skipped(self, files: dict[str, FileState], fresh: set[str],
+                       deadline: float | None) -> None:
+        """Re-extract rows that have no text. The file is fetched again and
+        its row's abs_path rewritten, which makes Pixeltable recompute
+        raw_text and enriched for that row only; version, prev_key and
+        everything else on the row stay as they are."""
+        t = self.table
+        rows = t.where(self.scope & (t.enriched == None)).select(  # noqa: E711
+            t.rel_path, t.mtime, t.version).collect()
+        targets = sorted({
+            r["rel_path"] for r in rows
+            if r["rel_path"] in files and r["rel_path"] not in fresh
+            and _row_version(r) == files[r["rel_path"]].version
+        })
+        if not targets:
+            log.info("[%s] --retry-skipped: nothing to retry", self.label)
+            return
+        log.info("[%s] --retry-skipped: re-extracting %d file(s) that had no text",
+                 self.label, len(targets))
+        if self.progress is not None:
+            self.progress.ingest_start(len(targets))
+        done = 0
+        for batch in _batches(targets, files):
+            if deadline is not None and time.monotonic() >= deadline:
+                self.stats["deferred"] += len(targets) - done
+                log.info("[%s] time budget used, %d skipped file(s) left to retry",
+                         self.label, len(targets) - done)
+                break
+            with tempfile.TemporaryDirectory(prefix=_WORKDIR_PREFIX,
+                                             dir=os.environ.get("WORK_DIR") or None) as tmp:
+                for i, rel_path in enumerate(batch):
+                    if self.progress is not None:
+                        self.progress.ingest_file(done + i, rel_path)
+                    try:
+                        local = self.source.fetch(rel_path, files[rel_path], Path(tmp))
+                        t.where(self._row(rel_path)).update({"abs_path": str(local)})
+                    except Exception as e:
+                        log.warning("[%s] retry failed, will try again next time: %s: %s",
+                                    self.label, rel_path, e)
+                        continue
+                    self.stats["retried"] += 1
+            done += len(batch)
+            self._upload_pending()
+        if self.progress is not None:
+            self.progress.ingest_done()
+        recovered = t.where(self.scope & (t.enriched != None)).select(  # noqa: E711
+            t.rel_path).collect()
+        target_set = set(targets)
+        self.stats["recovered"] = sum(1 for r in recovered if r["rel_path"] in target_set)
+        log.info("[%s] --retry-skipped: %d of %d now have text",
+                 self.label, self.stats["recovered"], len(targets))
+
     def _insert(self, rows: list[dict]) -> list[str]:
         """Insert a batch (computed columns run here); on failure isolate the
         offending file instead of blocking the source forever."""
@@ -443,7 +504,8 @@ def cmd_run(args) -> int:
     def run_one(tenant: Tenant, make_source, deadline=None) -> None:
         try:
             stats = run_source(table, uploader, tenant, make_source(), deadline=deadline,
-                               allow_mass_delete=args.allow_mass_delete)
+                               allow_mass_delete=args.allow_mass_delete,
+                               retry_skipped=args.retry_skipped)
             if stats["uploaded"] or stats["tombstoned"]:
                 dirty.add(tenant.slug)
         except Exception:
@@ -566,6 +628,9 @@ def main() -> int:
                        help="everything except Spaces writes + KB trigger")
     p_run.add_argument("--allow-mass-delete", action="store_true",
                        help="accept a listing that lost most of its documents")
+    p_run.add_argument("--retry-skipped", action="store_true",
+                       help="also re-extract tracked files that gave no text before "
+                            "(e.g. scanned PDFs, once OCR_PROVIDER is set)")
     p_run.set_defaults(fn=cmd_run)
     p_plan = sub.add_parser("plan", help="inventory and pending changes; "
                             "no downloads, model calls or uploads")
@@ -606,6 +671,8 @@ def main() -> int:
     p_one.add_argument("--clean", action="store_true",
                        help="delete the local staging copy afterwards (next run "
                             "re-downloads everything)")
+    p_one.add_argument("--retry-skipped", action="store_true",
+                       help="also re-extract files that gave no text on an earlier run")
     p_one.add_argument("--quiet", action="store_true",
                        help="only stage headers and the final summary")
     p_one.set_defaults(fn=cmd_oneoff)
