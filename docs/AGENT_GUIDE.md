@@ -1,11 +1,11 @@
 # Moontower Knowledge Hub: ingest + agent guide
 
-How Google Drive documents become searchable context for an AI agent, covering both
+How Google Drive and S3 documents become searchable context for an AI agent, covering both
 services involved:
 
 | Service | Path | Role |
 |---|---|---|
-| **Ingestion worker** | this repo (deployed at `/opt/moontower-ingest`) | Bulk feed. Drive files → extracted text → contextual blurbs → DO Spaces → Knowledge Base index. |
+| **Ingestion worker** | this repo (deployed at `/opt/moontower-ingest`) | Bulk feed. Drive files and S3 objects → extracted text → contextual blurbs → DO Spaces → Knowledge Base index. |
 | **Hub MCP server** | `/opt/moontower-hub` | Read/write API. The MCP tools an agent calls to search, read and write documents. |
 
 The worker never talks to an agent. An agent never talks to the worker. They meet in DO
@@ -25,6 +25,7 @@ Contents: [1 Overview](#1-overview) · [2 Tech stack](#2-tech-stack) · [3 Data 
 flowchart LR
     D[Google Drive<br/>one account per tenant] -- "rclone sync, read-only<br/>timer :00 / :30" --> I["inbox/&lt;tenant&gt;/"]
     I -- "worker.py run<br/>timer :10 / :40" --> P[Pixeltable<br/>extract → blurbs]
+    B[S3 bucket<br/>optional, per tenant] -- "list, fetch changed only" --> P
     P --> S["DO Spaces<br/>&lt;prefix&gt;docs/&lt;sha8&gt;-&lt;slug&gt;.md"]
     S -- "indexing job<br/>(triggered or daily)" --> K[DO Gradient<br/>Knowledge Base]
     A[AI agent<br/>Claude / Codex] -- "MCP over HTTPS<br/>Keycloak OAuth" --> H[Hub MCP server]
@@ -33,11 +34,12 @@ flowchart LR
 ```
 
 1. **rclone** mirrors each tenant's Drive into `INBOX_ROOT/<tenant-slug>/`. Remotes use
-   `scope = drive.readonly`; Drive is a source and is never written to.
-2. **The worker** diffs the inbox against its Pixeltable table, extracts text from new or
+   `scope = drive.readonly`; Drive is a source and is never written to. **S3 buckets** are
+   not mirrored: the worker lists them and downloads only new or changed objects.
+2. **The worker** diffs each source against its Pixeltable table, extracts text from new or
    changed files, asks Claude Haiku for a one-sentence context header per section, and
    uploads the enriched markdown to the tenant's Spaces prefix. Files that vanished from
-   Drive are tombstoned.
+   their source are tombstoned.
 3. **The Knowledge Base** (one per tenant) chunks and embeds whatever is under that prefix.
 4. **The Hub** exposes seven MCP tools. The tenant is taken from the OAuth token, never from
    a tool argument, so an agent only ever sees its own project's documents.
@@ -102,6 +104,25 @@ Both services read the same `tenants.json` (the Hub's file; the worker points at
 - The Hub loads the file once and caches it, so restart `moontower-hub` after editing it.
   The worker rereads it every run.
 
+### S3 sources (`sources.json`)
+
+Optional, worker-only, keyed by tenant slug. A tenant can have several. See
+`sources.example.json` and `deploy/DEPLOY.md` section 5.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | stable id; the source is tracked as `s3:<name>`. Renaming it creates a new source |
+| `type` | yes | `s3` |
+| `bucket` | yes | must not be `SPACES_BUCKET` |
+| `prefix` | no | only objects below it; paths are tracked relative to it, so changing it re-ingests everything |
+| `region`, `profile`, `endpoint_url` | no | AWS region, profile name in the AWS credentials file, and endpoint for S3-compatible stores |
+| `types` | no | type groups to ingest, default `["documents"]` |
+| `include`, `exclude` | no | glob lists on the relative path (`*` also crosses `/`); exclude wins |
+| `max_file_mb` | no | overrides `MAX_FILE_BYTES` for this source |
+
+Removing a source stops syncing it and leaves its documents live. If the file is invalid,
+the run logs an error, continues with Drive only and exits 1.
+
 ### Documents in Spaces
 
 ```
@@ -119,10 +140,10 @@ Object metadata (S3 user metadata, ASCII only):
 | `tenant` | slug | slug | |
 | `title` | filename stem, underscores → spaces | tool argument | |
 | `doc-type` | `document` | `note` by default | the simplest way to tell ingested docs from agent notes |
-| `source` | `drive-sync` | `agent` | not exposed by any Hub tool today |
-| `tags` | `drive` + top-level Drive folder, lowercased, spaces → `-`, max 40 chars | tool argument | comma-separated |
+| `source` | `drive-sync` or `s3-sync` | `agent` | not exposed by any Hub tool today |
+| `tags` | `drive` or `s3` + top-level folder, lowercased, spaces → `-`, max 40 chars | tool argument | comma-separated |
 | `deleted` | `false` / `true` | `false` / `true` | soft delete (tombstone) |
-| `source-path` | path relative to the inbox | not written | trace back to the Drive file; not exposed by any Hub tool today |
+| `source-path` | path relative to the inbox, or `s3://bucket/key` | not written | trace back to the original file; not exposed by any Hub tool today |
 
 ### What an ingested document body looks like
 
@@ -155,9 +176,12 @@ This section of the Acme Master Services Agreement v3 sets out the payment sched
 | Column | Type | Meaning |
 |---|---|---|
 | `tenant` | String | tenant slug |
-| `rel_path` | String | path relative to the tenant inbox |
-| `abs_path` | String | absolute path on disk |
-| `mtime` | Float | file mtime at insert; the change detector |
+| `source` | String | `drive` or `s3:<name>`; null means a Drive row from before S3 support |
+| `rel_path` | String | path relative to the tenant inbox or S3 prefix |
+| `abs_path` | String | path on disk at insert; for S3 a temp file that no longer exists |
+| `mtime` | Float | file mtime / S3 LastModified at insert |
+| `version` | String | change detector: mtime for Drive, ETag for S3 |
+| `prev_key` | String | superseded Spaces keys still to be tombstoned |
 | `title` | String | from `title_from_path` |
 | `uploaded_key` | String | Spaces key once uploaded, else null |
 | `raw_text` | computed | `extract_text_udf(abs_path)` |
@@ -193,6 +217,10 @@ are not redone when blurbs are later turned on (see section 8).
 |---|---|---|---|
 | `TENANTS_FILE` | yes in practice | `tenants.json` | the Hub's tenants file |
 | `INBOX_ROOT` | no | `/var/lib/moontower-ingest/inbox` | rclone target, one subdirectory per slug |
+| `SOURCES_FILE` | no | `sources.json` if present | S3 sources; unset and absent means Drive only |
+| `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` | for S3 | AWS defaults | where the named profiles live |
+| `WORK_DIR` | no | system temp dir | temporary S3 downloads |
+| `S3_RUN_BUDGET_SECONDS` | no | `1200` | time shared by all S3 sources per run; checked between batches |
 | `SPACES_BUCKET` | yes | | same bucket as the Hub |
 | `SPACES_REGION` | no | `nyc3` | |
 | `SPACES_KEY`, `SPACES_SECRET` | yes | | same keys as the Hub |
@@ -237,15 +265,17 @@ The sync unit excludes `xlsx, pptx, mp4, mov, avi, mkv, zip` and anything over 5
 **CLI:**
 
 ```bash
+python worker.py plan                     # inventory + pending changes; lists only, costs nothing
 python worker.py run                      # all tenants
 python worker.py run --tenant <slug>      # one tenant
 python worker.py run --tenant <slug> --dry-run
-python worker.py status                   # tracked / uploaded / no-text-or-failed per tenant
+python worker.py run --tenant <slug> --allow-mass-delete   # accept a large deletion
+python worker.py status                   # tracked / uploaded / no-text-or-failed per source
 ```
 
 `--dry-run` skips Spaces writes and the indexing trigger only. Extraction and blurb calls
-still run and are still billed, and their results are cached for the real run. See section 8
-for a caveat about dry runs and deletions.
+still run for new files and are still billed, and their results are cached for the real run.
+Changed and deleted files are only logged and stay pending.
 
 **First run:** start one sync by hand (`systemctl start moontower-drive-sync@<slug>.service`),
 then dry-run, then a real run, then `status`. Finish by searching through the Hub for a
@@ -308,41 +338,50 @@ mapper on the `kb:read` client scope (Client scopes → `kb:read` → Mappers �
 
 ## 5. Implementation
 
-### 5.1 Worker run, per tenant (`worker.py: run_tenant`)
+### 5.1 Worker run, per tenant and source (`worker.py: run_source`)
 
-1. **Scan** (`scan_inbox`): walk the inbox, keep files with a supported suffix (`.pdf .docx
-   .xlsx .md .markdown .txt .text .html .htm`), skip dotfiles and files over `MAX_FILE_BYTES`.
-   Result: `rel_path → mtime`.
+All Drive inboxes run first, then S3 sources within `S3_RUN_BUDGET_SECONDS`. Every query is
+scoped to one tenant and one source.
+
+1. **Scan** (`ingest/sources.py`): walk the inbox or list the bucket, keep files with a
+   supported suffix (`.pdf .docx .xlsx .md .markdown .txt .text .html .htm`), skip dotfiles
+   and files over the size cap. Result: `rel_path → version`. A listing error aborts the
+   source with nothing deleted.
 2. **Deletions:** any tracked row whose file is gone gets its Spaces object tombstoned and
-   its row deleted.
-3. **New and changed:** a file is unchanged when its mtime equals the stored one. A changed
-   file has its old row deleted (remembering the old key) and is reinserted. Inserting is
-   what runs extraction and blurbs, so this is the slow step.
+   its row deleted. Refused, with an error in the log, when the listing is empty or lost more
+   than 20 documents and more than 25%. An object still used by an identical file elsewhere
+   is kept. S3 objects archived to Glacier are kept too.
+3. **New and changed:** a file is unchanged when its version equals the stored one. Work
+   runs in batches of 25 files or 1 GB: fetch, insert, upload, delete temp files. A changed
+   file is reinserted with its old key in `prev_key`, then the old row is deleted. Inserting
+   is what runs extraction and blurbs, so this is the slow step.
 4. **Upload:** every row with no `uploaded_key` and a non-null `enriched` is uploaded.
    If the content changed, the new key differs from the old one and the old object is
    tombstoned, so stale copies do not pile up in search. Rows with null `enriched`
    (unsupported, empty or failed extraction) count as skipped.
-5. **Index:** if anything was uploaded or tombstoned, trigger a KB indexing job.
+5. **Index:** if anything was uploaded or tombstoned, trigger one KB indexing job per tenant,
+   after its last source.
 
-A tenant that raises is logged and the loop moves on to the next tenant.
+A source that raises is logged and the loop moves on to the next one.
 
 ### 5.2 Modules
 
 | Module | What it does | When it fails |
 |---|---|---|
-| `ingest/config.py` | loads tenants by slug, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
+| `ingest/config.py` | loads tenants by slug and S3 sources, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
+| `ingest/sources.py` | `DriveSource` and `S3Source`: `scan()` lists, `fetch()` returns a local path. S3 fetches use `If-Match`, so an object that changed mid-run waits for the next one | `scan()` raises; a failed `fetch()` skips that file until the next run |
 | `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), XLSX via openpyxl (one `## <sheet>` heading per visible worksheet, rows as `a \| b \| c`, cached formula values, 2000 rows per sheet max), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
 | `ingest/sections.py` | heading or size based split, described in section 3 | pure function |
 | `ingest/blurbs.py` | one `messages.create` per section: system prompt, plus the first 30,000 characters of the document as a cached block, plus the section (first 8,000 characters) as the user message; `max_tokens=150`, 3 SDK retries | that section is stored without a blurb; the document still uploads |
 | `ingest/pipeline.py` | creates the Pixeltable dir, table and the two computed columns, all idempotent | |
-| `ingest/uploader.py` | content-hash key, HEAD-based dedupe, restore if the same content was previously tombstoned, tombstone via metadata-replacing copy | exceptions propagate to the per-tenant handler |
+| `ingest/uploader.py` | content-hash key, HEAD-based dedupe, restore if the same content was previously tombstoned, tombstone via metadata-replacing copy | exceptions propagate to the per-source handler |
 | `ingest/kb_index.py` | `POST https://api.digitalocean.com/v2/gen-ai/indexing_jobs` with the KB UUID | logs a warning and returns `False`; never fatal |
 
 **Prompt caching:** the document block carries `cache_control: ephemeral`, so calls after the
 first for the same document read it from cache. Documents shorter than the model's minimum
 cacheable length do not cache; those are also the cheapest documents.
 
-**Idempotency** rests on two things: the mtime comparison (unchanged files are not touched at
+**Idempotency** rests on two things: the version comparison (unchanged files are not touched at
 all) and content-hash keys (re-uploading identical content is a no-op HEAD).
 
 ### 5.3 Hub
@@ -446,7 +485,7 @@ You have access to the project's knowledge hub through the org-hub MCP tools.
   full text.
 - Cite the document title and doc_id for every claim taken from the hub. If the hub has
   nothing relevant after two differently worded searches, say so.
-- Documents with doc_type "document" are synced from Google Drive and are read-only for
+- Documents with doc_type "document" are synced from Google Drive or S3 and are read-only for
   you. Record your own summaries and findings with create_document (doc_type "note"),
   and list the source doc_ids in the body. New notes become searchable after a delay.
 ```
@@ -500,11 +539,10 @@ read as whatever value was cached at save time (blank if the writer cached none)
   disabled, with a missing key, or during an API outage keeps its plain text. Turning blurbs
   on later does not redo it. To force a redo, `touch` the file in the inbox (next sync may
   reset the mtime, which also triggers a redo) or delete its row from the Pixeltable table.
-- **A dry run consumes deletions and changes.** `--dry-run` still deletes the Pixeltable row
-  for a file that left Drive, and still replaces the row of a changed file, while skipping
-  the tombstone. The following real run no longer knows about the old object, so it stays
-  live in Spaces. Avoid dry runs on a tenant that has pending deletions or edits, or clean
-  up by hand with the Hub's `delete_document`.
+- **Emptying a source needs a flag.** Deleting the last file of a source, or most of a large
+  one, is refused until a run with `--allow-mass-delete`.
+- **A changed file that no longer yields text keeps its previous version live** until it
+  changes again or is deleted.
 - **Unfiltered search does not check tombstones.** `search_documents` only consults the
   `deleted` flag when `doc_type` or `tags` is passed. A tombstone changes metadata and leaves
   the object in Spaces, so a deleted document's passages can keep appearing in unfiltered

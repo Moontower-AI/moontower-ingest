@@ -1,0 +1,14 @@
+{
+  "ascndx-ai": [
+    {
+      "name": "main",
+      "type": "s3",
+      "bucket": "example-client-docs",
+      "prefix": "shared/",
+      "region": "us-east-1",
+      "profile": "ascndx-ai-s3",
+      "types": ["documents"],
+      "exclude": ["logs/**", "tmp/**"]
+    }
+  ]
+}

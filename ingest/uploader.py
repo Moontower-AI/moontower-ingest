@@ -5,10 +5,10 @@ filters all work on worker-ingested docs with zero Hub changes:
 
   key       : {tenant.spaces_prefix}docs/{sha256[:8]}-{slug}.md
   metadata  : tenant, title, doc-type, source, tags, deleted
-              (+ source-path: the Drive-relative path, worker-only, for
-               traceability back to the original file)
+              (+ source-path: Drive-relative path or s3://bucket/key,
+               worker-only, for traceability back to the original file)
 
-source is "drive-sync" (the Hub writes "agent").
+source is "drive-sync" or "s3-sync" (the Hub writes "agent").
 """
 
 from __future__ import annotations
@@ -57,8 +57,9 @@ class SpacesUploader:
             dry_run=dry_run,
         )
 
-    def upload(self, tenant, *, title: str, body: str, rel_path: str,
-               tags: list[str], doc_type: str = "document") -> str:
+    def upload(self, tenant, *, title: str, body: str, source_path: str,
+               tags: list[str], source: str = "drive-sync",
+               doc_type: str = "document") -> str:
         """Upload one enriched document; returns the object key (doc URI)."""
         digest = hashlib.sha256(body.encode()).hexdigest()[:8]
         doc_id = f"{digest}-{_slugify(title)}.md"
@@ -88,10 +89,10 @@ class SpacesUploader:
                 "tenant": tenant.slug,
                 "title": _ascii(title),
                 "doc-type": doc_type,
-                "source": "drive-sync",
+                "source": source,
                 "tags": _ascii(",".join(tags)),
                 "deleted": "false",
-                "source-path": _ascii(rel_path),
+                "source-path": _ascii(source_path),
             },
         )
         log.info("uploaded %s", key)
@@ -99,7 +100,7 @@ class SpacesUploader:
 
     def tombstone(self, key: str) -> None:
         """Soft-delete (deleted=true), mirroring the Hub's soft_delete —
-        used when a file disappears from the Drive source."""
+        used when a file disappears from its source."""
         if self.dry_run:
             log.info("[dry-run] would tombstone %s", key)
             return

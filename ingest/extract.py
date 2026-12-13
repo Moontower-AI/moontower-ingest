@@ -180,6 +180,8 @@ def _html(markup: str) -> str:
 
 
 def _normalize(text: str) -> str:
+    # Postgres rejects NUL in text, which would fail the whole insert batch.
+    text = text.replace("\x00", "")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)

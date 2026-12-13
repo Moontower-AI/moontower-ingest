@@ -3,7 +3,8 @@
 Build-order step 4 (arch doc §2.3): fills the knowledge hub automatically.
 
 ```
-Google Drive ──rclone (read-only, systemd timer)──▶ inbox/<tenant>/
+Google Drive ──rclone (read-only, systemd timer)──▶ inbox/<tenant>/ ─┐
+S3 bucket ──list, then download only new/changed objects (read-only)─┤
     ──Pixeltable──▶ extracted text ──blurbs (Haiku via Gradient)──▶
     enriched markdown ──▶ Spaces prefix ──▶ KB auto/triggered index
     ──▶ searchable through the Hub's search_documents
@@ -19,8 +20,9 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 
 | File | Purpose |
 |---|---|
-| `worker.py` | CLI: `run [--tenant SLUG] [--dry-run]`, `status` |
-| `ingest/config.py` | tenants (reuses the Hub's tenants.json), limits |
+| `worker.py` | CLI: `plan [--tenant SLUG]`, `run [--tenant SLUG] [--dry-run] [--allow-mass-delete]`, `status` |
+| `ingest/config.py` | tenants (reuses the Hub's tenants.json), S3 sources (`sources.json`), limits |
+| `ingest/sources.py` | `DriveSource` (inbox) and `S3Source` (bucket): list and fetch |
 | `ingest/extract.py` | PDF/DOCX/MD/TXT/HTML → text ("multimodal extraction", v1 = text) |
 | `ingest/sections.py` | heading/size-based sectionizer |
 | `ingest/blurbs.py` | contextual blurbs; BLURB_PROVIDER=gradient\|anthropic; prompt caching |
@@ -48,6 +50,13 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 - **Drive is a source, never the backend.** rclone remotes use
   `scope = drive.readonly`; deletion in Drive → tombstone in Spaces
   (same soft-delete convention as the Hub).
+- **S3 is listed, not mirrored.** Buckets can exceed the droplet's disk, so
+  the worker compares ETags from the listing with Pixeltable and downloads
+  only what changed, in batches that are deleted after upload. Drive runs
+  first; S3 gets a time budget and resumes on the next timer tick.
+- **A bad listing is not a deletion.** A source that comes back empty, or
+  lost more than 20 documents and more than 25%, is refused until you rerun with
+  `--allow-mass-delete`.
 - **Failure posture:** blurb API errors degrade to plain-text upload;
   KB-trigger errors degrade to the daily auto-index; a broken file skips
   with a log line, never blocks the batch.
@@ -64,10 +73,17 @@ mkdir -p /tmp/inbox/ascndx-ai && cp some.pdf /tmp/inbox/ascndx-ai/
 python worker.py run --tenant ascndx-ai --dry-run
 ```
 
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest tests        # real Pixeltable in a temp dir, mocked S3, no model calls
+```
+
 ## Later passes (deliberately not in v1)
 
-- **Video/audio (Battle Cam etc.):** add a Whisper transcription computed
-  column in `pipeline.py`, widen `SUPPORTED_SUFFIXES`, drop the mp4/mov
+- **Video/audio (Battle Cam etc.):** add Whisper transcription inside
+  `extract_text()` (not a new computed column, see `pipeline.py`), widen the types, drop the mp4/mov
   excludes in the rclone unit. Needs GPU droplet or hosted Whisper API.
 - **OCR for scanned PDFs:** pypdf returns ~nothing for image-only PDFs;
   worker skips them with a warning. Add tesseract/textract stage.
