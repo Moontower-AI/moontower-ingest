@@ -10,9 +10,12 @@ After=network-online.target
 Type=oneshot
 # --drive-export-formats docx: Google Docs arrive as .docx (extractor-supported).
 # Sheets/Slides would arrive as xlsx/pptx which v1 skips — excluded to save disk.
+# Takeout/** is excluded so a Gmail .mbox copied into the inbox by hand
+# (see DEPLOY.md) isn't deleted by the sync.
 ExecStart=/usr/bin/rclone sync %i: /var/lib/moontower-ingest/inbox/%i \
     --drive-export-formats docx \
     --exclude "*.{xlsx,pptx,mp4,mov,avi,mkv,zip}" \
+    --exclude "Takeout/**" \
     --max-size 50M \
     --fast-list \
     --transfers 4 \

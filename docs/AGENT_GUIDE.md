@@ -204,7 +204,12 @@ are not redone when blurbs are later turned on (see section 8).
 | `BLURB_MODEL` | no | `anthropic-claude-haiku-4.5` (gradient), `claude-haiku-4-5` (anthropic) | the two providers use different model names |
 | `DO_API_TOKEN` | no | | enables the indexing trigger; without it, the daily auto-index picks docs up |
 | `PIXELTABLE_HOME` | no | `~/.pixeltable` | extraction and enrichment cache |
-| `MAX_FILE_BYTES` | no | 52428800 (50 MB) | larger files are skipped |
+| `MAX_FILE_BYTES` | no | 52428800 (50 MB) | larger files are skipped (not applied to `.mbox`) |
+| `MAX_MBOX_BYTES` | no | 21474836480 (20 GB) | size cap for `.mbox` files, which are streamed |
+| `MBOX_CACHE_ROOT` | no | `/var/lib/moontower-ingest/mbox-cache` | per-thread docs rendered from `.mbox` files; must be outside `INBOX_ROOT` (rclone sync would delete it) |
+| `MBOX_SKIP_LABELS` | no | `Spam,Trash` | messages carrying any of these Gmail labels are dropped |
+| `MBOX_ATTACHMENT_MAX_BYTES` | no | 10485760 (10 MB) | PDF/DOCX/TXT/MD/HTML attachments up to this size get their text inlined |
+| `MBOX_MAX_MESSAGE_BYTES` | no | 104857600 (100 MB) | a bigger single message keeps its headers and as much body as fits |
 
 A missing blurb key does not fail the run. It logs a warning and uploads plain text.
 
@@ -312,7 +317,10 @@ mapper on the `kb:read` client scope (Client scopes → `kb:read` → Mappers �
 
 1. **Scan** (`scan_inbox`): walk the inbox, keep files with a supported suffix (`.pdf .docx
    .md .markdown .txt .text .html .htm`), skip dotfiles and files over `MAX_FILE_BYTES`.
-   Result: `rel_path → mtime`.
+   An `.mbox` is exploded by `ingest/mbox.py` into one markdown doc per Gmail thread under
+   `MBOX_CACHE_ROOT`; each thread is tracked as `<mbox rel path>/<thread id>.md`, titled
+   with the thread subject, tagged `gmail`, `email` and its labels, doc-type `email-thread`.
+   Result: `rel_path → SourceFile(abs_path, mtime, title, tags, doc_type)`.
 2. **Deletions:** any tracked row whose file is gone gets its Spaces object tombstoned and
    its row deleted.
 3. **New and changed:** a file is unchanged when its mtime equals the stored one. A changed
@@ -332,6 +340,7 @@ A tenant that raises is logged and the loop moves on to the next tenant.
 |---|---|---|
 | `ingest/config.py` | loads tenants by slug, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
 | `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
+| `ingest/mbox.py` | Gmail Takeout `.mbox` → one markdown doc per thread (`X-GM-THRID`, or the `References` root for non-Gmail mail). Streams the file line by line, spills messages to per-thread JSONL, renders each thread oldest-first with a `## date — sender` heading per message. Plain body preferred over HTML, quoted replies stripped, attachments listed and small PDF/DOCX/text ones inlined. Re-explodes only when the mbox size/mtime change and rewrites only threads whose text changed, so unchanged threads are not re-blurbed | an unparseable message is skipped and counted; if the whole explode fails the last good set of threads is kept, so nothing is tombstoned |
 | `ingest/sections.py` | heading or size based split, described in section 3 | pure function |
 | `ingest/blurbs.py` | one `messages.create` per section: system prompt, plus the first 30,000 characters of the document as a cached block, plus the section (first 8,000 characters) as the user message; `max_tokens=150`, 3 SDK retries | that section is stored without a blurb; the document still uploads |
 | `ingest/pipeline.py` | creates the Pixeltable dir, table and the two computed columns, all idempotent | |

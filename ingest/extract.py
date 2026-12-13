@@ -7,6 +7,8 @@ DOCX  -> python-docx (paragraphs + tables). Google Docs arrive as .docx
          because rclone exports them that way by default.
 MD/TXT-> read as-is
 HTML  -> stdlib parser, tags stripped
+MBOX  -> not here: a Gmail Takeout mailbox is exploded into one .md per
+         thread by ingest/mbox.py before it reaches this function
 
 Returns None for unsupported/empty/failed files; the pipeline logs and skips.
 """

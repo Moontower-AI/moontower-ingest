@@ -7,7 +7,13 @@ Target layout (mirrors the Hub at `/opt/moontower-hub`):
 /var/lib/moontower-ingest/
     inbox/<tenant-slug>/          rclone sync target, one dir per tenant
     pixeltable/                   extraction/enrichment state (PIXELTABLE_HOME)
+    mbox-cache/<tenant-slug>/     per-thread docs rendered from .mbox files (MBOX_CACHE_ROOT)
 ```
+
+**Gmail backups:** Takeout exports don't come through the Drive sync
+(`*.zip` is excluded and `--max-size 50M` blocks big mailboxes). Copy the
+unzipped `.mbox` to `inbox/<tenant-slug>/Takeout/Mail/` on the droplet.
+The rclone unit excludes `Takeout/**`, so the sync leaves it alone.
 
 ## 1. Code + Python env
 
@@ -18,7 +24,7 @@ cd /opt/moontower-ingest
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env    # fill in: Spaces keys (copy from the Hub's .env),
                         # GRADIENT_MODEL_ACCESS_KEY, DO_API_TOKEN
-mkdir -p /var/lib/moontower-ingest/{inbox,pixeltable}
+mkdir -p /var/lib/moontower-ingest/{inbox,pixeltable,mbox-cache}
 ```
 
 Get the Gradient key: DO console → **Gradient AI Platform → Serverless
