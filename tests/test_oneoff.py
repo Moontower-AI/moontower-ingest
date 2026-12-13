@@ -79,3 +79,17 @@ def test_oneoff_run_keep_and_mirror(env, tmp_path):
     staging2, run_mirror = _oneoff(env, tmp_path, keep_missing=False)
     assert run_mirror()["tombstoned"] == 1   # mirror: b.md tombstoned
     assert len(env.live()) == 1
+
+
+def test_deleted_docs_are_restored_from_cache(env, tmp_path):
+    from ingest.oneoff import reconcile_docs
+    staging, run = _oneoff(env, tmp_path, keep_missing=True)
+    staging.mkdir()
+    (staging / "a.md").write_text("Alpha document with enough text to extract.")
+    run()
+    for key in list(env.objects()):
+        env.s3.delete_object(Bucket=OUT, Key=key)
+    assert reconcile_docs(env.table, env.tenant, env.s3, OUT, dry_run=False) == 1
+    assert run()["new"] == 0                 # nothing re-extracted
+    assert len(env.live()) == 1              # but the doc is back
+    assert reconcile_docs(env.table, env.tenant, env.s3, OUT, dry_run=False) == 0

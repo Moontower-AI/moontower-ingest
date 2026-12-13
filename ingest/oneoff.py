@@ -198,6 +198,29 @@ def write_manifest(s3, bucket: str, prefix: str, manifest: dict) -> None:
                   ContentType="application/json")
 
 
+# -- docs/ reconciliation ------------------------------------------------------------
+
+def reconcile_docs(table, tenant: Tenant, s3, bucket: str, *, dry_run: bool) -> int:
+    """Pixeltable remembers which docs it uploaded, but the bucket is the
+    truth: the output may have been deleted since, or this folder was last
+    run into another --dest. Mark every row whose doc is not under this
+    run's docs/ as not uploaded, so the run re-uploads it from the cache
+    (no new extraction or model calls). Returns how many rows that is."""
+    present: set[str] = set()
+    for page in s3.get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=tenant.spaces_prefix + "docs/"):
+        present.update(o["Key"] for o in page.get("Contents", []))
+    t = table
+    rows = t.where((t.tenant == tenant.slug) & (t.uploaded_key != None)).select(  # noqa: E711
+        t.rel_path, t.uploaded_key).collect()
+    missing = [r["rel_path"] for r in rows if r["uploaded_key"] not in present]
+    if missing and not dry_run:
+        for rel_path in missing:
+            t.where((t.tenant == tenant.slug) & (t.rel_path == rel_path)).update(
+                {"uploaded_key": None, "prev_key": None})
+    return len(missing)
+
+
 # -- rclone -----------------------------------------------------------------------
 
 def find_rclone() -> str:
@@ -350,9 +373,14 @@ def run(args) -> int:
         uploader = SpacesUploader(bucket=dest.bucket, region=s3cfg.region, key=s3cfg.key,
                                   secret=s3cfg.secret, dry_run=args.dry_run,
                                   endpoint_url=s3cfg.endpoint)
+        table = get_table()
+        restored = reconcile_docs(table, tenant, s3, dest.bucket, dry_run=args.dry_run)
+        if restored:
+            progress.info("Ingest", f"{restored} doc(s) missing from docs/, re-uploading "
+                          "from cache (no new model calls)")
         blurbs.set_section_hook(progress.section)
         try:
-            stats = run_source(get_table(), uploader, tenant, OneoffSource(tenant),
+            stats = run_source(table, uploader, tenant, OneoffSource(tenant),
                                keep_missing=keep_deleted, progress=progress,
                                allow_mass_delete=args.allow_mass_delete)
         finally:
@@ -366,6 +394,7 @@ def run(args) -> int:
             "processed": stats["new"] + stats["changed"],
             "docs uploaded": stats["uploaded"] - stats["unchanged"],
             "docs unchanged": stats["unchanged"],
+            "docs restored": restored,
             "skipped (no text)": stats["skipped"],
             "fetch failed": stats["fetch_failed"],
             "tombstoned": stats["tombstoned"],
