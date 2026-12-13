@@ -74,8 +74,10 @@ def test_html_only_body(tmp_path):
     m.set_content("<p>Hello <b>there</b> from an html only email</p>", subtype="html")
     out = tmp_path / "files"
     explode(_mbox(tmp_path / "h.mbox", [m]), out)
-    text = next(out.rglob("*.md")).read_text()
-    assert "Hello" in text and "<p>" not in text and "undated" in text
+    md = next(out.rglob("*.md"))
+    text = md.read_text()
+    assert "Hello" in text and "<p>" not in text
+    assert md.relative_to(out).parts[0] == "undated"
 
 
 def test_mbox_run_uploads_emails_and_attachments(env, tmp_path):
