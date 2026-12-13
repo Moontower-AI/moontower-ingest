@@ -17,6 +17,11 @@ Usage:
     python worker.py plan [--tenant SLUG]
     python worker.py run [--tenant SLUG] [--dry-run] [--allow-mass-delete]
     python worker.py status
+    python worker.py oneoff --drive-folder ID --dest s3://bucket[/path] [...]
+    python worker.py oneoff-status ID
+
+`oneoff` ingests one Drive folder into <dest>/<folder name>/{source,docs}/
+outside the tenant setup; see ingest/oneoff.py and the README.
 """
 
 from __future__ import annotations
@@ -36,6 +41,32 @@ from ingest.extract import title_from_path
 from ingest.kb_index import trigger_indexing
 from ingest.sources import DRIVE, DriveSource, FileState, Listing, S3Source, mtime_version
 from ingest.uploader import SpacesUploader
+
+def load_dotenv(path: str | None = None) -> None:
+    """Load KEY=VALUE lines from .env (or $ENV_FILE) for manual runs.
+    systemd passes the same file as EnvironmentFile; values already in the
+    environment win, so this never overrides it. Same rules as systemd:
+    whole-line # comments, optional quotes, no inline comments."""
+    path = path or os.environ.get("ENV_FILE") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+load_dotenv()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -133,12 +164,19 @@ def _batches(rel_paths: list[str], files: dict[str, FileState]) -> Iterator[list
 # -- one source --------------------------------------------------------------
 
 def run_source(table, uploader: SpacesUploader, tenant: Tenant, source, *,
-               deadline: float | None = None, allow_mass_delete: bool = False) -> dict:
-    return _SourceRun(table, uploader, tenant, source).run(deadline, allow_mass_delete)
+               deadline: float | None = None, allow_mass_delete: bool = False,
+               keep_missing: bool = False, progress=None) -> dict:
+    """keep_missing: never remove docs whose source file is gone (one-off
+    --on-delete keep). progress: an ingest.progress.Progress; files are then
+    inserted one at a time so it can report per file (each row computes
+    alone either way, so this costs no extra model calls)."""
+    return _SourceRun(table, uploader, tenant, source, progress).run(
+        deadline, allow_mass_delete, keep_missing)
 
 
 class _SourceRun:
-    def __init__(self, table, uploader, tenant, source):
+    def __init__(self, table, uploader, tenant, source, progress=None):
+        self.progress = progress
         self.table, self.uploader = table, uploader
         self.tenant, self.source = tenant, source
         self.dry_run = uploader.dry_run
@@ -146,12 +184,16 @@ class _SourceRun:
         self.label = f"{tenant.slug}/{source.id}"
         self.handled: set[str] = set()      # uploaded (or dry-run logged) this run
         self.stats = {"new": 0, "changed": 0, "uploaded": 0, "tombstoned": 0,
-                      "skipped": 0, "fetch_failed": 0, "deferred": 0}
+                      "skipped": 0, "fetch_failed": 0, "deferred": 0,
+                      "unchanged": 0}
 
-    def run(self, deadline: float | None, allow_mass_delete: bool) -> dict:
+    def run(self, deadline: float | None, allow_mass_delete: bool,
+            keep_missing: bool = False) -> dict:
         listing = self.source.scan()    # raises on failure: nothing is deleted
         known = _known_rows(self.table, self.tenant, self.source.id)
         new, changed, gone = _diff(listing, known)
+        if keep_missing:
+            gone = []
 
         if _is_mass_delete(listing, known, gone) and not allow_mass_delete:
             log.error("[%s] %d of %d tracked documents are missing from the source. "
@@ -184,15 +226,19 @@ class _SourceRun:
                      "(extraction + blurbs run now — this is the slow part)",
                      self.label, len(todo))
         changed_set, done = set(changed), 0
+        if self.progress is not None and todo:
+            self.progress.ingest_start(len(todo), cached=len(listing.files) - len(todo))
         for batch in _batches(todo, listing.files):
             if deadline is not None and time.monotonic() >= deadline:
                 self.stats["deferred"] = len(todo) - done
                 log.info("[%s] time budget used, %d file(s) left for the next run",
                          self.label, len(todo) - done)
                 break
-            self._ingest(batch, listing.files, known, changed_set)
+            self._ingest(batch, listing.files, known, changed_set, first=done)
             self._upload_pending()
             done += len(batch)
+        if self.progress is not None and todo:
+            self.progress.ingest_done()
 
         # Unsupported/empty/failed extraction: tracked, but nothing to upload.
         self.stats["skipped"] = len(self.table.where(
@@ -263,6 +309,8 @@ class _SourceRun:
             rel_path = r["rel_path"]
             if rel_path in self.handled:
                 continue
+            if self.progress is not None:
+                self.progress.upload_doc(rel_path)
             key = self.uploader.upload(
                 self.tenant,
                 title=r["title"],
@@ -276,11 +324,13 @@ class _SourceRun:
                 self._retire_previous(rel_path, key, r["prev_key"])
             self.handled.add(rel_path)
             self.stats["uploaded"] += 1
+            if self.uploader.last_unchanged:
+                self.stats["unchanged"] += 1
 
     # .. ingest ..............................................................
 
     def _ingest(self, batch: list[str], files: dict[str, FileState],
-                known: dict[str, list[dict]], changed: set[str]) -> None:
+                known: dict[str, list[dict]], changed: set[str], first: int = 0) -> None:
         with tempfile.TemporaryDirectory(prefix=_WORKDIR_PREFIX,
                                          dir=os.environ.get("WORK_DIR") or None) as tmp:
             rows = []
@@ -304,7 +354,13 @@ class _SourceRun:
                     "version": state.version,
                     "prev_key": "\n".join(_live_keys(known.get(rel_path, []))) or None,
                 })
-            inserted = self._insert(rows)
+            if self.progress is None:
+                inserted = self._insert(rows)
+            else:
+                inserted = []
+                for i, row in enumerate(rows):
+                    self.progress.ingest_file(first + i, row["rel_path"])
+                    inserted += self._insert([row])
 
         for rel_path in inserted:
             # Insert first, delete second: the new row already carries the old
@@ -484,6 +540,23 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_oneoff(args) -> int:
+    from ingest.oneoff import OneoffError, run
+
+    try:
+        return run(args)
+    except OneoffError as e:
+        log.error("%s", e)
+        return 2
+
+
+def cmd_oneoff_status(args) -> int:
+    from ingest.oneoff import staging_dir
+    from ingest.progress import print_status
+
+    return print_status(staging_dir(args.drive_folder) / "progress.json")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -500,6 +573,47 @@ def main() -> int:
     p_plan.set_defaults(fn=cmd_plan)
     p_status = sub.add_parser("status", help="per-source pipeline counters")
     p_status.set_defaults(fn=cmd_status)
+
+    p_one = sub.add_parser(
+        "oneoff", help="ingest one Drive folder into s3://bucket/path/<folder name>/")
+    p_one.add_argument("--drive-folder", required=True,
+                       help="Drive folder id (the part after /folders/ in the URL)")
+    p_one.add_argument("--dest", required=True,
+                       help="s3://bucket or s3://bucket/path/prefix")
+    p_one.add_argument("--source-files", choices=["ingested", "all"], default="ingested",
+                       help="what goes to source/: only the types we ingest, under the "
+                            "size cap (default), or every file in the folder")
+    p_one.add_argument("--on-delete", choices=["keep", "mirror"], default="keep",
+                       help="files deleted from Drive since the last run: keep them "
+                            "(default) or remove from source/ and tombstone in docs/")
+    p_one.add_argument("--allow-mass-delete", action="store_true",
+                       help="with --on-delete mirror: accept losing most documents")
+    p_one.add_argument("--kb-id", default=None,
+                       help="trigger indexing on this DO KB after upload so the docs show "
+                            "up in Hub search (default: not indexed)")
+    p_one.add_argument("--remote", default=None,
+                       help="rclone Drive remote that can see the folder "
+                            "(default: $ONEOFF_DRIVE_REMOTE)")
+    p_one.add_argument("--name", default=None,
+                       help="output directory name (default: the Drive folder's name)")
+    p_one.add_argument("--endpoint", default=None,
+                       help="S3 endpoint URL (default: $S3_ENDPOINT_URL, else DO Spaces "
+                            "in $SPACES_REGION)")
+    p_one.add_argument("--force", action="store_true",
+                       help="write even if the directory belongs to another folder")
+    p_one.add_argument("--dry-run", action="store_true",
+                       help="pull and process locally, but write nothing to S3")
+    p_one.add_argument("--clean", action="store_true",
+                       help="delete the local staging copy afterwards (next run "
+                            "re-downloads everything)")
+    p_one.add_argument("--quiet", action="store_true",
+                       help="only stage headers and the final summary")
+    p_one.set_defaults(fn=cmd_oneoff)
+
+    p_ost = sub.add_parser("oneoff-status",
+                           help="show progress of a one-off run (from another shell)")
+    p_ost.add_argument("drive_folder", help="the Drive folder id of the run")
+    p_ost.set_defaults(fn=cmd_oneoff_status)
     args = ap.parse_args()
     return args.fn(args)
 

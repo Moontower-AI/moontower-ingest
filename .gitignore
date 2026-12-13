@@ -6,3 +6,7 @@ source-credentials
 .venv/
 __pycache__/
 *.pyc
+
+# Local data dumps (e.g. Google Takeout)
+takeout/
+takeout-*.zip

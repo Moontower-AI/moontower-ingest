@@ -36,13 +36,14 @@ def _ascii(s: str, max_len: int = 512) -> str:
 
 class SpacesUploader:
     def __init__(self, bucket: str, region: str, key: str, secret: str,
-                 dry_run: bool = False):
+                 dry_run: bool = False, endpoint_url: str | None = None):
         self.bucket = bucket
         self.dry_run = dry_run
+        self.last_unchanged = False   # set by upload(): identical object existed
         self.s3 = boto3.client(
             "s3",
             region_name=region,
-            endpoint_url=f"https://{region}.digitaloceanspaces.com",
+            endpoint_url=endpoint_url or f"https://{region}.digitaloceanspaces.com",
             aws_access_key_id=key,
             aws_secret_access_key=secret,
         )
@@ -61,6 +62,7 @@ class SpacesUploader:
                tags: list[str], source: str = "drive-sync",
                doc_type: str = "document") -> str:
         """Upload one enriched document; returns the object key (doc URI)."""
+        self.last_unchanged = False
         digest = hashlib.sha256(body.encode()).hexdigest()[:8]
         doc_id = f"{digest}-{_slugify(title)}.md"
         key = f"{tenant.spaces_prefix}docs/{doc_id}"
@@ -77,6 +79,7 @@ class SpacesUploader:
             head = self.s3.head_object(Bucket=self.bucket, Key=key)
             if head.get("Metadata", {}).get("deleted") != "true":
                 log.info("unchanged, skipping: %s", key)
+                self.last_unchanged = True
                 return key
             log.info("restoring previously tombstoned doc: %s", key)
         except self.s3.exceptions.ClientError:

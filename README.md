@@ -29,6 +29,8 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 | `ingest/blurbs.py` | contextual blurbs; BLURB_PROVIDER=gradient\|anthropic; prompt caching |
 | `ingest/pipeline.py` | Pixeltable table + computed columns (incremental state) |
 | `ingest/uploader.py` | Spaces upload, Hub-compatible keys/metadata, tombstones |
+| `ingest/oneoff.py` | one-off run: one Drive folder -> `s3://bucket/path/<folder name>/{source,docs}/` |
+| `ingest/progress.py` | live progress line + `progress.json` for one-off runs |
 | `ingest/kb_index.py` | best-effort KB indexing-job trigger (V6 — verify on deploy) |
 | `deploy/` | rclone config template, systemd units, DEPLOY.md |
 
@@ -61,6 +63,38 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 - **Failure posture:** blurb API errors degrade to plain-text upload;
   KB-trigger errors degrade to the daily auto-index; a broken file skips
   with a log line, never blocks the batch.
+
+## One-off folder runs
+
+Ingest a single Drive folder into any S3-compatible bucket, outside the
+tenant setup:
+
+```bash
+python worker.py oneoff --drive-folder 1AbC... --dest s3://my-bucket/clients/acme
+python worker.py oneoff-status 1AbC...      # from another shell, while it runs
+```
+
+Writes `clients/acme/<Drive folder name>/` containing `source/` (the Drive
+files; Google Docs/Sheets/Slides exported as docx/xlsx/pdf), `docs/`
+(enriched markdown, same keys and metadata as tenant runs, `source=oneoff`)
+and `.oneoff.json` (folder id, options, last run summary).
+
+| Flag | Default | |
+|---|---|---|
+| `--source-files ingested\|all` | `ingested` | only the types we ingest (under `MAX_FILE_BYTES`), or every file |
+| `--on-delete keep\|mirror` | `keep` | files deleted from Drive since the last run: keep, or remove from `source/` + tombstone in `docs/` |
+| `--kb-id UUID` | none | trigger indexing on that KB so docs show up in Hub search |
+| `--remote NAME` | `$ONEOFF_DRIVE_REMOTE` | rclone Drive remote whose account can see the folder |
+| `--name NAME` | Drive folder name | output directory name |
+| `--endpoint URL` | `$S3_ENDPOINT_URL`, else Spaces | any S3-compatible endpoint |
+| `--dry-run` / `--clean` / `--quiet` / `--force` | off | no S3 writes / delete local staging after / summary only / write into a directory owned by another folder |
+
+Credentials: `ONEOFF_S3_KEY`/`ONEOFF_S3_SECRET`/`ONEOFF_S3_REGION`, falling
+back to the `SPACES_*` values. Local staging lives in
+`$INBOX_ROOT/_oneoff/<folder id>/` and makes re-runs incremental (only
+changed files are pulled, extracted and blurbed again). The folder name is
+read from the Drive API with the remote's OAuth token; if that fails, pass
+`--name`.
 
 ## Local smoke test
 
