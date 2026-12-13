@@ -3,9 +3,10 @@
 Target layout (mirrors the Hub at `/opt/moontower-hub`):
 
 ```
-/opt/moontower-ingest/            code + .venv + .env
+/opt/moontower-ingest/            code + .venv + .env (+ sources.json, source-credentials)
 /var/lib/moontower-ingest/
     inbox/<tenant-slug>/          rclone sync target, one dir per tenant
+    work/                         temp S3 downloads, emptied after every batch
     pixeltable/                   extraction/enrichment state (PIXELTABLE_HOME)
 ```
 
@@ -67,7 +68,53 @@ done
 systemctl enable --now moontower-ingest.timer
 ```
 
-## 5. First run — do it by hand, watch it
+## 5. Bucket sources: DigitalOcean Spaces or S3 (optional)
+
+In the DO console, create a **Limited Access** Spaces key with **Read** on just
+the tenant's source bucket. Do not reuse the Hub's key: the worker never needs
+to write to a source. Notes:
+
+- The permission covers the whole bucket; `prefix` and `include` narrow what is
+  ingested, not what the key can read.
+- DO does not allow limited keys on a bucket that has a bucket policy.
+- The source bucket must differ from `SPACES_BUCKET`, or the worker would ingest
+  its own output. `sources.json` is rejected otherwise.
+
+For AWS S3 instead, use `"type": "s3"` and an IAM user with `s3:ListBucket` on
+the bucket and `s3:GetObject` on its objects (plus `kms:Decrypt` for
+customer-managed KMS keys).
+
+On the droplet, put the keys in a credentials file, one profile per tenant,
+and describe the source in `sources.json` (keyed by tenant slug):
+
+```bash
+cd /opt/moontower-ingest
+cat > source-credentials <<'EOF'
+[ascndx-ai-source]
+# boto3 uses the aws_* names for Spaces keys too
+aws_access_key_id = ...
+aws_secret_access_key = ...
+EOF
+chmod 600 source-credentials
+cp sources.example.json sources.json      # edit bucket, prefix, region, profile
+mkdir -p /var/lib/moontower-ingest/work
+```
+
+Uncomment `SOURCES_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and `WORK_DIR` in
+`.env`. No extra systemd unit is needed. Before the first run, look at the
+inventory; every section of every document is a paid model call:
+
+```bash
+set -a && source .env && set +a
+.venv/bin/python worker.py plan --tenant ascndx-ai
+```
+
+Set `prefix` to its final value from the start and roll out gradually with
+`"include": ["contracts/**"]`, adding patterns over time. Documents are tracked
+by their path relative to `prefix`, so changing `prefix` or `name` later
+re-ingests (and re-bills) everything.
+
+## 6. First run — do it by hand, watch it
 
 ```bash
 systemctl start moontower-drive-sync@ascndx-ai.service   # pull files now

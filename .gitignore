@@ -1,5 +1,8 @@
 .env
 tenants.json
+sources.json
+source-credentials
+.pytest_cache/
 .venv/
 __pycache__/
 *.pyc

@@ -13,6 +13,7 @@ XLSX  -> openpyxl, one '## <sheet>' heading per worksheet and 'a | b | c'
          are dropped with a warning.
 MD/TXT-> read as-is
 HTML  -> stdlib parser, tags stripped
+CSV/TSV/JSON/JSONL/Parquet/LOG -> structured.py (S3 sources only, opt-in)
 
 Returns None for unsupported/empty/failed files; the pipeline logs and skips.
 """
@@ -24,6 +25,8 @@ import logging
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+
+from .config import STRUCTURED_SUFFIXES
 
 log = logging.getLogger("ingest.extract")
 
@@ -47,6 +50,10 @@ def extract_text(path: str) -> str | None:
             text = p.read_text(errors="replace")
         elif suffix in (".html", ".htm"):
             text = _html(p.read_text(errors="replace"))
+        elif suffix in STRUCTURED_SUFFIXES:
+            from .structured import extract_structured
+
+            text = extract_structured(p)
         else:
             log.info("unsupported type, skipping: %s", p.name)
             return None
@@ -180,6 +187,8 @@ def _html(markup: str) -> str:
 
 
 def _normalize(text: str) -> str:
+    # Postgres rejects NUL in text, which would fail the whole insert batch.
+    text = text.replace("\x00", "")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)

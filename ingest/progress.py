@@ -65,7 +65,6 @@ class Progress:
         self._n_files = 0
         self._file_idx = 0
         self._file = ""
-        self._skipped = 0
         self._n_up = 0
 
     # -- low-level output ---------------------------------------------------
@@ -165,21 +164,18 @@ class Progress:
         self._emit(f"{self._stage('Ingest')} {self._n_files}/{self._n_files} done", final=True)
 
     # -- upload ---------------------------------------------------------------
-    def upload_start(self, n: int) -> None:
-        self._n_up = n
-
-    def upload_doc(self, i: int, rel_path: str) -> None:
-        self.state["upload"] = {"index": i + 1, "total": self._n_up, "file": rel_path}
+    def upload_doc(self, rel_path: str) -> None:
+        """Called per docs/ object; uploads run after each ingest batch."""
+        self._n_up += 1
+        self.state["upload"] = {"count": self._n_up, "file": rel_path}
         if self.tty:
-            self._emit(f"{self._stage('Upload')} docs {i + 1}/{self._n_up}  {rel_path}")
+            self._emit(f"{self._stage('Upload')} doc {self._n_up}  {rel_path}")
         else:
             self._save()
 
-    def note_skipped(self, rel_path: str) -> None:
-        self._skipped += 1
-
     def upload_done(self) -> None:
-        self._emit(f"{self._stage('Upload')} docs {self._n_up}/{self._n_up} done", final=True)
+        self._emit(f"{self._stage('Upload')} {self._n_up} doc(s) written or checked",
+                   final=True)
 
     # -- end ------------------------------------------------------------------
     def finish(self, summary: dict, ok: bool = True) -> None:

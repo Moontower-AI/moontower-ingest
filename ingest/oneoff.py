@@ -35,6 +35,7 @@ import boto3
 import httpx
 
 from .config import MAX_FILE_BYTES, SUPPORTED_SUFFIXES, Tenant, inbox_root
+from .sources import DriveSource
 
 log = logging.getLogger("ingest.oneoff")
 
@@ -106,12 +107,19 @@ class S3Settings:
         }
 
 
+class OneoffSource(DriveSource):
+    """The staging copy of one Drive folder. Same scan as a tenant inbox;
+    docs are marked source=oneoff in their metadata."""
+
+    upload_source = "oneoff"
+
+
 # -- names ----------------------------------------------------------------------
 
 def safe_dir_name(name: str) -> str:
     """Drive folder name -> S3 'directory' name: keep spaces/Unicode, drop
     path separators and control characters, cap at 200 bytes."""
-    s = re.sub(r"[/\\\x00-\x1f\x7f]+", "-", name).strip().strip(".")
+    s = re.sub(r"[/\\\x00-\x1f\x7f]+", "-", name).strip(" .-")
     while len(s.encode()) > 200:
         s = s[:-1]
     if not s:
@@ -274,10 +282,11 @@ def staging_dir(folder_id: str) -> Path:
     return inbox_root() / "_oneoff" / folder_id
 
 
-def run(args, run_tenant) -> int:
-    """Entry point for `worker.py oneoff`; args from argparse, run_tenant
-    passed in by worker.py (it lives there; importing it back would cycle)."""
+def run(args) -> int:
+    """Entry point for `worker.py oneoff`; args from argparse."""
+    from worker import run_source       # worker.py imports us lazily: no cycle
     from . import blurbs
+    from .kb_index import trigger_indexing
     from .progress import Progress
     from .uploader import SpacesUploader
 
@@ -340,20 +349,25 @@ def run(args, run_tenant) -> int:
                         kb_id=args.kb_id, inbox_dir=files_dir)
         uploader = SpacesUploader(bucket=dest.bucket, region=s3cfg.region, key=s3cfg.key,
                                   secret=s3cfg.secret, dry_run=args.dry_run,
-                                  endpoint_url=s3cfg.endpoint, source="oneoff")
+                                  endpoint_url=s3cfg.endpoint)
         blurbs.set_section_hook(progress.section)
         try:
-            stats = run_tenant(get_table(), uploader, tenant,
-                               delete_missing=not keep_deleted, progress=progress)
+            stats = run_source(get_table(), uploader, tenant, OneoffSource(tenant),
+                               keep_missing=keep_deleted, progress=progress,
+                               allow_mass_delete=args.allow_mass_delete)
         finally:
             blurbs.set_section_hook(None)
+        progress.upload_done()
+        if args.kb_id and not args.dry_run and (stats["uploaded"] or stats["tombstoned"]):
+            trigger_indexing(args.kb_id)
 
         summary = {
             "files": n_files,
             "processed": stats["new"] + stats["changed"],
-            "docs uploaded": stats["uploaded"],
+            "docs uploaded": stats["uploaded"] - stats["unchanged"],
             "docs unchanged": stats["unchanged"],
             "skipped (no text)": stats["skipped"],
+            "fetch failed": stats["fetch_failed"],
             "tombstoned": stats["tombstoned"],
         }
         if not args.dry_run:
