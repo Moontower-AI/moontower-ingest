@@ -90,6 +90,8 @@ class BlurbWriter:
         doc_context = text[:DOC_CONTEXT_CHARS]
         out: list[str] = []
         for i, section in enumerate(sections):
+            if _section_hook is not None:
+                _section_hook(i, len(sections))
             blurb = self._blurb(title, doc_context, section, i, len(sections))
             out.append(f"{blurb}\n\n{section}" if blurb else section)
         return "\n\n".join(out)
@@ -127,6 +129,16 @@ class BlurbWriter:
                         title, idx + 1, total, e)
             time.sleep(1)  # gentle backoff if the API is having a moment
             return None
+
+
+# Optional progress callback, hook(section_index, total_sections), called
+# before each blurb request. One-off runs use it for the live progress line.
+_section_hook = None
+
+
+def set_section_hook(hook) -> None:
+    global _section_hook
+    _section_hook = hook
 
 
 # Lazy module-level singleton so a Pixeltable UDF can reuse one client.

@@ -20,10 +20,19 @@ class Tenant:
     slug: str
     spaces_prefix: str
     kb_id: str | None
+    # One-off runs point the tenant at their own staging dir instead of
+    # INBOX_ROOT/<slug> (see ingest/oneoff.py).
+    inbox_dir: Path | None = None
 
     @property
     def inbox(self) -> Path:
-        return Path(os.environ.get("INBOX_ROOT", "/var/lib/moontower-ingest/inbox")) / self.slug
+        if self.inbox_dir is not None:
+            return self.inbox_dir
+        return inbox_root() / self.slug
+
+
+def inbox_root() -> Path:
+    return Path(os.environ.get("INBOX_ROOT", "/var/lib/moontower-ingest/inbox"))
 
 
 def load_tenants() -> dict[str, Tenant]:

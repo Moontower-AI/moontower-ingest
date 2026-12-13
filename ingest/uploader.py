@@ -36,13 +36,17 @@ def _ascii(s: str, max_len: int = 512) -> str:
 
 class SpacesUploader:
     def __init__(self, bucket: str, region: str, key: str, secret: str,
-                 dry_run: bool = False):
+                 dry_run: bool = False, endpoint_url: str | None = None,
+                 source: str = "drive-sync"):
         self.bucket = bucket
+        self.last_unchanged = False
         self.dry_run = dry_run
+        self.source = source          # "source" metadata: drive-sync | oneoff
+        self.endpoint_url = endpoint_url or f"https://{region}.digitaloceanspaces.com"
         self.s3 = boto3.client(
             "s3",
             region_name=region,
-            endpoint_url=f"https://{region}.digitaloceanspaces.com",
+            endpoint_url=self.endpoint_url,
             aws_access_key_id=key,
             aws_secret_access_key=secret,
         )
@@ -59,7 +63,9 @@ class SpacesUploader:
 
     def upload(self, tenant, *, title: str, body: str, rel_path: str,
                tags: list[str], doc_type: str = "document") -> str:
-        """Upload one enriched document; returns the object key (doc URI)."""
+        """Upload one enriched document; returns the object key (doc URI).
+        Sets self.last_unchanged when the identical object already existed."""
+        self.last_unchanged = False
         digest = hashlib.sha256(body.encode()).hexdigest()[:8]
         doc_id = f"{digest}-{_slugify(title)}.md"
         key = f"{tenant.spaces_prefix}docs/{doc_id}"
@@ -76,6 +82,7 @@ class SpacesUploader:
             head = self.s3.head_object(Bucket=self.bucket, Key=key)
             if head.get("Metadata", {}).get("deleted") != "true":
                 log.info("unchanged, skipping: %s", key)
+                self.last_unchanged = True
                 return key
             log.info("restoring previously tombstoned doc: %s", key)
         except self.s3.exceptions.ClientError:
@@ -88,7 +95,7 @@ class SpacesUploader:
                 "tenant": tenant.slug,
                 "title": _ascii(title),
                 "doc-type": doc_type,
-                "source": "drive-sync",
+                "source": self.source,
                 "tags": _ascii(",".join(tags)),
                 "deleted": "false",
                 "source-path": _ascii(rel_path),
