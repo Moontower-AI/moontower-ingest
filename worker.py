@@ -612,6 +612,24 @@ def cmd_oneoff(args) -> int:
         return 2
 
 
+def cmd_mbox(args) -> int:
+    from ingest.oneoff import OneoffError
+    from ingest.mbox import run
+
+    try:
+        return run(args)
+    except OneoffError as e:
+        log.error("%s", e)
+        return 2
+
+
+def cmd_mbox_status(args) -> int:
+    from ingest.mbox import staging_dir
+    from ingest.progress import print_status
+
+    return print_status(staging_dir(args.name) / "progress.json")
+
+
 def cmd_oneoff_status(args) -> int:
     from ingest.oneoff import staging_dir
     from ingest.progress import print_status
@@ -681,6 +699,36 @@ def main() -> int:
                            help="show progress of a one-off run (from another shell)")
     p_ost.add_argument("drive_folder", help="the Drive folder id of the run")
     p_ost.set_defaults(fn=cmd_oneoff_status)
+
+    p_mbox = sub.add_parser(
+        "mbox", help="ingest a mailbox export (.mbox) into s3://bucket/path/<name>/")
+    p_mbox.add_argument("--mbox", required=True, help="path to the .mbox file")
+    p_mbox.add_argument("--dest", required=True, help="s3://bucket or s3://bucket/path")
+    p_mbox.add_argument("--name", default=None,
+                        help="output directory name (default: the mbox file's stem)")
+    p_mbox.add_argument("--include-spam-trash", action="store_true",
+                        help="also ingest Gmail Spam and Trash (skipped by default)")
+    p_mbox.add_argument("--kb-id", default=None,
+                        help="trigger indexing on this DO KB after upload (default: none)")
+    p_mbox.add_argument("--endpoint", default=None,
+                        help="S3 endpoint URL (default: $S3_ENDPOINT_URL, else DO Spaces "
+                             "in $SPACES_REGION)")
+    p_mbox.add_argument("--force", action="store_true",
+                        help="write even if the directory belongs to another run")
+    p_mbox.add_argument("--dry-run", action="store_true",
+                        help="explode and process locally, but write nothing to S3")
+    p_mbox.add_argument("--clean", action="store_true",
+                        help="delete the local exploded copy afterwards")
+    p_mbox.add_argument("--retry-skipped", action="store_true",
+                        help="also re-extract files that gave no text on an earlier run")
+    p_mbox.add_argument("--quiet", action="store_true",
+                        help="only stage headers and the final summary")
+    p_mbox.set_defaults(fn=cmd_mbox)
+
+    p_mst = sub.add_parser("mbox-status",
+                           help="show progress of an mbox run (from another shell)")
+    p_mst.add_argument("name", help="the run's --name (default: the mbox file's stem)")
+    p_mst.set_defaults(fn=cmd_mbox_status)
     args = ap.parse_args()
     return args.fn(args)
 
