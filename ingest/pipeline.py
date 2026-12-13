@@ -57,7 +57,7 @@ def get_table() -> pxt.Table:
             "abs_path": pxt.String,
             "mtime": pxt.Float,
             "title": pxt.String,
-            "uploaded_key": pxt.String,  # Spaces object key once uploaded
+            "uploaded_key": pxt.String | None,  # Spaces object key once uploaded (None until then)
         },
         if_exists="ignore",
     )
