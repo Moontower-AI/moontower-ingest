@@ -5,7 +5,7 @@ any S3-compatible bucket.
     worker.py mbox --mbox ed-email.mbox --dest s3://bucket[/path]
 
 Output, under <path>/<name>/ (name defaults to the mbox file's stem):
-    .mbox.json   run manifest (mbox file, options, last summary)
+    .oneoff.json run manifest (mbox_name, options, last summary), shared with oneoff
     source/      the exploded mailbox: one .md per email + its attachments
     docs/        enriched markdown, same keys/metadata as the tenant runs
 
@@ -48,7 +48,6 @@ from .sources import DriveSource
 
 log = logging.getLogger("ingest.mbox")
 
-MANIFEST = ".mbox.json"
 SKIP_LABELS = {"spam", "trash"}
 _MAX_SUBJECT = 80
 
