@@ -382,7 +382,8 @@ def run(args) -> int:
         try:
             stats = run_source(table, uploader, tenant, OneoffSource(tenant),
                                keep_missing=keep_deleted, progress=progress,
-                               allow_mass_delete=args.allow_mass_delete)
+                               allow_mass_delete=args.allow_mass_delete,
+                               retry_skipped=getattr(args, "retry_skipped", False))
         finally:
             blurbs.set_section_hook(None)
         progress.upload_done()
@@ -396,6 +397,7 @@ def run(args) -> int:
             "docs unchanged": stats["unchanged"],
             "docs restored": restored,
             "skipped (no text)": stats["skipped"],
+            "recovered by retry": stats["recovered"],
             "fetch failed": stats["fetch_failed"],
             "tombstoned": stats["tombstoned"],
         }

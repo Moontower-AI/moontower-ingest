@@ -372,7 +372,8 @@ A source that raises is logged and the loop moves on to the next one.
 |---|---|---|
 | `ingest/config.py` | loads tenants by slug and S3 sources, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
 | `ingest/sources.py` | `DriveSource` and `S3Source`: `scan()` lists, `fetch()` returns a local path. S3 fetches use `If-Match`, so an object that changed mid-run waits for the next one | `scan()` raises; a failed `fetch()` skips that file until the next run |
-| `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), XLSX via openpyxl (one `## <sheet>` heading per visible worksheet, rows as `a \| b \| c`, cached formula values, 2000 rows per sheet max), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
+| `ingest/extract.py` | PDF via pypdf (image pages without text go to `ocr.py` when OCR is on), DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), XLSX via openpyxl (one `## <sheet>` heading per visible worksheet, rows as `a \| b \| c`, cached formula values, 2000 rows per sheet max), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
+| `ingest/ocr.py` | Claude vision OCR: each scanned page sent alone as a one-page PDF `document` block, `OCR_CONCURRENCY` at a time, up to `OCR_MAX_PAGES` per file | a failed or declined page stays empty; the file is skipped only if no page has text |
 | `ingest/structured.py` | CSV, TSV, JSON, JSONL, Parquet: up to 2,000 rows (and 300,000 characters) written out in full, otherwise a data card with columns, types, ranges, common values and 50 sample rows. Logs: counts by level plus first and last lines | same as `extract.py` |
 | `ingest/sections.py` | heading or size based split, described in section 3 | pure function |
 | `ingest/blurbs.py` | one `messages.create` per section: system prompt, plus the first 30,000 characters of the document as a cached block, plus the section (first 8,000 characters) as the user message; `max_tokens=150`, 3 SDK retries | that section is stored without a blurb; the document still uploads |
@@ -525,7 +526,11 @@ journalctl -u moontower-hub -f
 systemctl list-timers 'moontower-*'
 ```
 
-**Not supported.** Scanned or image-only PDFs (no OCR), `pptx`, audio and video, files over
+**OCR.** Scanned PDF pages are read by Claude vision when `OCR_PROVIDER=anthropic`
+(off by default; README "OCR for scanned PDFs"). Files skipped before OCR was on stay
+skipped until a run with `--retry-skipped`.
+
+**Not supported.** Image files (`png`/`jpg`/`tiff`), `pptx`, audio and video, files over
 50 MB. Google Slides are excluded at the rclone step. Spreadsheets extract as text only:
 hidden sheets are dropped, each visible sheet is capped at 2000 rows, and formula cells
 read as whatever value was cached at save time (blank if the writer cached none).
@@ -564,7 +569,7 @@ read as whatever value was cached at save time (blank if the writer cached none)
   very long document are situated using only its opening.
 
 **Planned later passes** (from the README): Whisper transcription as another computed column,
-OCR for scanned PDFs, `xlsx`/`pptx` extractors, a manifest index object instead of per-object
+`pptx` extractor, a manifest index object instead of per-object
 HEADs.
 
 ---

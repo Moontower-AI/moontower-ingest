@@ -1,8 +1,9 @@
 """
 Text extraction — the "multimodal extraction" stage, v1 scope: text documents.
 
-PDF   -> pypdf (no OCR yet: a scanned/image-only PDF extracts to almost
-         nothing and is skipped with a warning; OCR is a "Later pass")
+PDF   -> pypdf. Pages with no text layer but an image (scans) go to
+         ocr.py when OCR_PROVIDER is set; with OCR off a scanned PDF
+         extracts to almost nothing and is skipped with a warning.
 DOCX  -> python-docx (paragraphs + tables). Google Docs arrive as .docx
          because rclone exports them that way by default.
 XLSX  -> openpyxl, one '## <sheet>' heading per worksheet and 'a | b | c'
@@ -27,6 +28,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from .config import STRUCTURED_SUFFIXES
+from .ocr import PAGE_MIN_CHARS, get_ocr, page_has_image
 
 log = logging.getLogger("ingest.extract")
 
@@ -64,7 +66,8 @@ def extract_text(path: str) -> str | None:
     text = _normalize(text)
     if len(text) < 20:
         # Image-only PDF or genuinely empty file.
-        log.warning("no extractable text (scanned doc? OCR is a later pass): %s", p.name)
+        hint = "" if suffix != ".pdf" or get_ocr() else " (scanned? set OCR_PROVIDER to OCR it)"
+        log.warning("no extractable text%s: %s", hint, p.name)
         return None
     return text
 
@@ -73,7 +76,15 @@ def _pdf(p: Path) -> str:
     from pypdf import PdfReader
 
     reader = PdfReader(str(p))
-    return "\n\n".join((page.extract_text() or "") for page in reader.pages)
+    pages = [(page.extract_text() or "") for page in reader.pages]
+    ocr = get_ocr()
+    if ocr is not None:
+        need = [i for i, text in enumerate(pages)
+                if len(text.strip()) < PAGE_MIN_CHARS and page_has_image(reader.pages[i])]
+        if need:
+            for i, text in ocr.ocr_pages(reader, need, p.name).items():
+                pages[i] = text
+    return "\n\n".join(pages)
 
 
 def _docx(p: Path) -> str:
