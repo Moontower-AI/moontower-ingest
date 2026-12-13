@@ -74,8 +74,15 @@ class S3Settings:
         region = os.environ.get("ONEOFF_S3_REGION") or os.environ.get("SPACES_REGION", "nyc3")
         endpoint = (endpoint or os.environ.get("S3_ENDPOINT_URL")
                     or f"https://{region}.digitaloceanspaces.com")
-        key = os.environ.get("ONEOFF_S3_KEY") or os.environ.get("SPACES_KEY")
-        secret = os.environ.get("ONEOFF_S3_SECRET") or os.environ.get("SPACES_SECRET")
+        # Take key and secret as a pair: mixing ONEOFF_S3_KEY with
+        # SPACES_SECRET only surfaces later as SignatureDoesNotMatch.
+        ok, osec = os.environ.get("ONEOFF_S3_KEY"), os.environ.get("ONEOFF_S3_SECRET")
+        if bool(ok) != bool(osec):
+            raise OneoffError("set both ONEOFF_S3_KEY and ONEOFF_S3_SECRET, or neither "
+                              f"(only {'ONEOFF_S3_KEY' if ok else 'ONEOFF_S3_SECRET'} is set; "
+                              "check .env for a typo)")
+        key, secret = (ok, osec) if ok else (os.environ.get("SPACES_KEY"),
+                                             os.environ.get("SPACES_SECRET"))
         if not key or not secret:
             raise OneoffError("no S3 credentials: set ONEOFF_S3_KEY/ONEOFF_S3_SECRET "
                               "(or SPACES_KEY/SPACES_SECRET)")
