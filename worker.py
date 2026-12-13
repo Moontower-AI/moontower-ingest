@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 
@@ -33,6 +34,32 @@ from ingest.config import MAX_FILE_BYTES, SUPPORTED_SUFFIXES, Tenant, load_tenan
 from ingest.extract import title_from_path
 from ingest.kb_index import trigger_indexing
 from ingest.uploader import SpacesUploader
+
+def load_dotenv(path: str | None = None) -> None:
+    """Load KEY=VALUE lines from .env (or $ENV_FILE) for manual runs.
+    systemd passes the same file as EnvironmentFile; values already in the
+    environment win, so this never overrides it. Same rules as systemd:
+    whole-line # comments, optional quotes, no inline comments."""
+    path = path or os.environ.get("ENV_FILE") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+load_dotenv()
 
 logging.basicConfig(
     level=logging.INFO,
