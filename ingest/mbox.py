@@ -214,7 +214,7 @@ def explode(mbox_path: Path, out_dir: Path, *, include_spam_trash: bool = False,
             _write(out_dir / stem / name, data, mtime, stats)
             stats["attachments"] += 1
         if progress is not None and stats["emails"] % 500 == 0:
-            progress.info("Explode", f"{stats['emails']} emails read")
+            progress.info("Pull", f"{stats['emails']} emails read")
     box.close()
     return stats
 
@@ -266,10 +266,10 @@ def run(args) -> int:
         progress.info("Resolve", f"{mbox_path.name} -> s3://{dest.bucket}/{prefix}"
                       + ("  (re-run)" if previous else ""))
 
-        progress.info("Explode", f"{mbox_path} -> {files_dir}")
+        progress.info("Pull", f"{mbox_path} -> {files_dir}")
         exploded = explode(mbox_path, files_dir, include_spam_trash=args.include_spam_trash,
                            progress=progress)
-        progress.info("Explode", "done: " + ", ".join(f"{v} {k}" for k, v in exploded.items()))
+        progress.info("Pull", "done: " + ", ".join(f"{v} {k}" for k, v in exploded.items()))
 
         mirrored = mirror_source(rclone, files_dir, s3cfg, dest.bucket, prefix,
                                  keep_deleted=True, dry_run=args.dry_run, progress=progress)
