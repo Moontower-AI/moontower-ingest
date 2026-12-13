@@ -116,7 +116,7 @@ Optional, worker-only, keyed by tenant slug. A tenant can have several. See
 | `bucket` | yes | must not be `SPACES_BUCKET` |
 | `prefix` | no | only objects below it; paths are tracked relative to it, so changing it re-ingests everything |
 | `region`, `profile`, `endpoint_url` | no | AWS region, profile name in the AWS credentials file, and endpoint for S3-compatible stores |
-| `types` | no | type groups to ingest, default `["documents"]` |
+| `types` | no | type groups to ingest, default `["documents"]`. `structured` adds `.csv .tsv .json .jsonl .ndjson .parquet .log` |
 | `include`, `exclude` | no | glob lists on the relative path (`*` also crosses `/`); exclude wins |
 | `max_file_mb` | no | overrides `MAX_FILE_BYTES` for this source |
 
@@ -371,6 +371,7 @@ A source that raises is logged and the loop moves on to the next one.
 | `ingest/config.py` | loads tenants by slug and S3 sources, defines supported suffixes and the size cap | missing `TENANTS_FILE` aborts the run |
 | `ingest/sources.py` | `DriveSource` and `S3Source`: `scan()` lists, `fetch()` returns a local path. S3 fetches use `If-Match`, so an object that changed mid-run waits for the next one | `scan()` raises; a failed `fetch()` skips that file until the next run |
 | `ingest/extract.py` | PDF via pypdf, DOCX via python-docx (heading styles become `#` headings, table rows become `a \| b \| c` lines), XLSX via openpyxl (one `## <sheet>` heading per visible worksheet, rows as `a \| b \| c`, cached formula values, 2000 rows per sheet max), HTML with script/style/head/nav stripped, MD/TXT as-is; then whitespace normalization | returns `None` on error or under 20 characters of text (typical of scanned PDFs); file is skipped with a log line |
+| `ingest/structured.py` | CSV, TSV, JSON, JSONL, Parquet: up to 2,000 rows (and 300,000 characters) written out in full, otherwise a data card with columns, types, ranges, common values and 50 sample rows. Logs: counts by level plus first and last lines | same as `extract.py` |
 | `ingest/sections.py` | heading or size based split, described in section 3 | pure function |
 | `ingest/blurbs.py` | one `messages.create` per section: system prompt, plus the first 30,000 characters of the document as a cached block, plus the section (first 8,000 characters) as the user message; `max_tokens=150`, 3 SDK retries | that section is stored without a blurb; the document still uploads |
 | `ingest/pipeline.py` | creates the Pixeltable dir, table and the two computed columns, all idempotent | |
@@ -539,6 +540,9 @@ read as whatever value was cached at save time (blank if the writer cached none)
   disabled, with a missing key, or during an API outage keeps its plain text. Turning blurbs
   on later does not redo it. To force a redo, `touch` the file in the inbox (next sync may
   reset the mtime, which also triggers a redo) or delete its row from the Pixeltable table.
+- **Large datasets are summarized.** A data card makes a CSV or Parquet file findable but
+  cannot answer totals or row-level questions. Agents should say so rather than infer from
+  the sample rows.
 - **Emptying a source needs a flag.** Deleting the last file of a source, or most of a large
   one, is refused until a run with `--allow-mass-delete`.
 - **A changed file that no longer yields text keeps its previous version live** until it

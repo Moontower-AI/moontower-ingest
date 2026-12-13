@@ -51,6 +51,8 @@ SUPPORTED_SUFFIXES = {
     ".pdf", ".docx", ".xlsx", ".md", ".markdown", ".txt", ".text", ".html", ".htm",
 }
 
+STRUCTURED_SUFFIXES = {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".parquet", ".log"}
+
 # Skip anything bigger than this (bytes) — protects the droplet from a
 # stray 2 GB video that rclone pulled down before Whisper support lands.
 MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", 50 * 1024 * 1024))
@@ -60,6 +62,7 @@ MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", 50 * 1024 * 1024))
 # SUPPORTED_SUFFIXES, so adding a group here never changes Drive behaviour.
 TYPE_GROUPS: dict[str, set[str]] = {
     "documents": SUPPORTED_SUFFIXES,
+    "structured": STRUCTURED_SUFFIXES,
 }
 
 

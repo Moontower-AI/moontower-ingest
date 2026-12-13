@@ -24,6 +24,7 @@ Full guide (tech stack, setup, implementation, agent usage): [docs/AGENT_GUIDE.m
 | `ingest/config.py` | tenants (reuses the Hub's tenants.json), S3 sources (`sources.json`), limits |
 | `ingest/sources.py` | `DriveSource` (inbox) and `S3Source` (bucket): list and fetch |
 | `ingest/extract.py` | PDF/DOCX/MD/TXT/HTML → text ("multimodal extraction", v1 = text) |
+| `ingest/structured.py` | CSV/TSV/JSON/JSONL/Parquet/logs → full rows or a "data card" (S3, opt-in) |
 | `ingest/sections.py` | heading/size-based sectionizer |
 | `ingest/blurbs.py` | contextual blurbs; BLURB_PROVIDER=gradient\|anthropic; prompt caching |
 | `ingest/pipeline.py` | Pixeltable table + computed columns (incremental state) |
@@ -69,6 +70,7 @@ pip install -r requirements.txt
 export TENANTS_FILE=../moontower-hub/tenants.json
 export INBOX_ROOT=/tmp/inbox PIXELTABLE_HOME=/tmp/pxt
 export BLURB_ENABLED=false          # or set a real key to test blurbs
+export SPACES_BUCKET=x SPACES_KEY=x SPACES_SECRET=x   # unused in dry-run
 mkdir -p /tmp/inbox/ascndx-ai && cp some.pdf /tmp/inbox/ascndx-ai/
 python worker.py run --tenant ascndx-ai --dry-run
 ```
